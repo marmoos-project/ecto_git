@@ -1,0 +1,204 @@
+defmodule GitStore.AdapterPrefixTest do
+  use ExUnit.Case, async: true
+
+  import Ecto.Changeset, only: [change: 2]
+
+  alias GitStore.Adapter
+
+  defmodule Repo do
+    use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter
+  end
+
+  defmodule RootRepo do
+    use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter
+  end
+
+  defmodule Trip do
+    use GitStore.Schema
+
+    @primary_key {:path, "meta"}
+    schema "/" do
+      field(:title, :string)
+      has_many(:notes, GitStore.AdapterPrefixTest.Note, layout: :dir)
+    end
+  end
+
+  defmodule Note do
+    use GitStore.Schema
+
+    @primary_key {:id, :string, autogenerate: false}
+    schema "notes" do
+      belongs_to(:trip, Trip, layout: :dir)
+      field(:title, :string)
+    end
+  end
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    root = Path.join(dir, "repos")
+    start_supervised!({Repo, path: root, flat: true})
+    %{root: root}
+  end
+
+  defp subjects(dir) do
+    case System.cmd("git", ["-C", dir, "log", "--format=%s"], stderr_to_stdout: true) do
+      {output, 0} -> String.split(output, "\n", trim: true)
+      {_unborn, _} -> []
+    end
+  end
+
+  defp clean?(dir) do
+    {output, 0} = System.cmd("git", ["-C", dir, "status", "--porcelain"])
+    output == ""
+  end
+
+  defp note(id, title \\ "Note"), do: %Note{id: id, title: title}
+
+  describe "flat root" do
+    test "is a plain directory", %{root: root} do
+      assert File.dir?(root)
+      refute File.exists?(Path.join(root, ".git"))
+    end
+
+    test "a write without a prefix raises" do
+      assert_raise ArgumentError, ~r/a prefix is required/, fn -> Repo.insert(note("n")) end
+    end
+
+    test "storage_up and storage_status", %{tmp_dir: dir} do
+      path = Path.join(dir, "other")
+      assert :down = Adapter.storage_status(path: path, flat: true)
+      assert :ok = Adapter.storage_up(path: path, flat: true)
+      assert {:error, :already_up} = Adapter.storage_up(path: path, flat: true)
+      assert :up = Adapter.storage_status(path: path, flat: true)
+      refute File.exists?(Path.join(path, ".git"))
+    end
+  end
+
+  describe "prefix" do
+    test "selects the repository, created on the first insert", %{root: root} do
+      inserted = Repo.insert!(note("n1"), prefix: "a")
+
+      assert Ecto.get_meta(inserted, :prefix) == "a"
+      assert File.regular?(Path.join(root, "a/notes/n1.md"))
+      assert subjects(Path.join(root, "a")) == ["insert notes/n1.md"]
+      assert clean?(Path.join(root, "a"))
+    end
+
+    test "the same id in two repositories does not conflict", %{root: root} do
+      Repo.insert!(note("n1"), prefix: "a")
+      Repo.insert!(note("n1"), prefix: "b")
+
+      assert subjects(Path.join(root, "a")) == ["insert notes/n1.md"]
+      assert subjects(Path.join(root, "b")) == ["insert notes/n1.md"]
+    end
+
+    test "update and delete use the struct's prefix", %{root: root} do
+      inserted = Repo.insert!(note("n1"), prefix: "a")
+
+      updated = Repo.update!(change(inserted, title: "Two"))
+      assert Ecto.get_meta(updated, :prefix) == "a"
+      assert File.read!(Path.join(root, "a/notes/n1.md")) =~ "title: Two"
+
+      Repo.delete!(updated)
+      refute File.exists?(Path.join(root, "a/notes/n1.md"))
+
+      assert subjects(Path.join(root, "a")) ==
+               ["delete notes/n1.md", "update notes/n1.md", "insert notes/n1.md"]
+    end
+
+    test "an invalid prefix raises" do
+      for prefix <- ["", "a/b", "../a", "/a", "/", "a/", ".", "..", ".git", "a\0", :a] do
+        assert_raise ArgumentError, ~r/invalid prefix/, fn ->
+          Repo.insert(note("n"), prefix: prefix)
+        end
+      end
+    end
+
+    test "without a flat root, selects a repository under it", %{tmp_dir: dir} do
+      root = Path.join(dir, "root")
+      start_supervised!({RootRepo, path: root})
+
+      RootRepo.insert!(note("n1"))
+      RootRepo.insert!(note("n2"), prefix: "a")
+
+      assert subjects(root) == ["insert notes/n1.md"]
+      assert subjects(Path.join(root, "a")) == ["insert notes/n2.md"]
+    end
+  end
+
+  describe "transaction" do
+    test "commits each repository it wrote to", %{root: root} do
+      assert {:ok, :done} =
+               Repo.transaction(
+                 fn ->
+                   Repo.insert!(note("n1"), prefix: "a")
+                   Repo.insert!(note("n2"), prefix: "b")
+                   Repo.insert!(note("n3"), prefix: "a")
+                   :done
+                 end,
+                 message: "Both"
+               )
+
+      assert subjects(Path.join(root, "a")) == ["Both"]
+      assert subjects(Path.join(root, "b")) == ["Both"]
+      assert clean?(Path.join(root, "a"))
+      assert clean?(Path.join(root, "b"))
+    end
+
+    test "a rollback restores each repository", %{root: root} do
+      Repo.insert!(note("n1", "One"), prefix: "a")
+
+      assert {:error, :undo} =
+               Repo.transaction(fn ->
+                 Repo.update!(change(Repo.insert!(note("n2"), prefix: "b"), title: "Two"))
+
+                 note("n1", "One")
+                 |> Ecto.put_meta(prefix: "a", state: :loaded)
+                 |> change(title: "Changed")
+                 |> Repo.update!()
+
+                 Repo.rollback(:undo)
+               end)
+
+      assert File.read!(Path.join(root, "a/notes/n1.md")) =~ "title: One"
+      refute File.exists?(Path.join(root, "b/notes/n2.md"))
+      assert subjects(Path.join(root, "a")) == ["insert notes/n1.md"]
+      assert subjects(Path.join(root, "b")) == []
+      assert clean?(Path.join(root, "a"))
+      assert clean?(Path.join(root, "b"))
+    end
+  end
+
+  describe "GitStore" do
+    setup do
+      Repo.insert!(%Trip{title: "Trip"}, prefix: "a")
+      Repo.insert!(note("n1"), prefix: "a")
+      Repo.insert!(note("n2"), prefix: "b")
+      :ok
+    end
+
+    test "read/4 reads from the prefix's repository, and keeps the prefix" do
+      assert {:ok, %Trip{title: "Trip"} = trip} =
+               GitStore.read(Repo, Trip, "meta.md", prefix: "a")
+
+      assert Ecto.get_meta(trip, :prefix) == "a"
+      assert {:error, :enoent} = GitStore.read(Repo, Trip, "meta.md", prefix: "b")
+    end
+
+    test "load/4 reads from the parent's repository" do
+      {:ok, trip} = GitStore.read(Repo, Trip, "meta.md", prefix: "a")
+
+      assert {:ok, [%Note{id: "n1"} = n1]} = GitStore.load(Repo, trip, :notes)
+      assert Ecto.get_meta(n1, :prefix) == "a"
+      assert {:ok, [%Note{id: "n2"}]} = GitStore.load(Repo, Trip, :notes, prefix: "b")
+    end
+
+    test "write/2 writes to the struct's repository", %{root: root} do
+      assert {:ok, "notes/n3.md"} =
+               GitStore.write(Repo, Ecto.put_meta(note("n3"), prefix: "b"))
+
+      assert File.regular?(Path.join(root, "b/notes/n3.md"))
+    end
+  end
+end
