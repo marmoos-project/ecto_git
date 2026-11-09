@@ -1,0 +1,32 @@
+defmodule GitStore.MixProject do
+  use Mix.Project
+
+  def project do
+    [
+      app: :git_store,
+      version: "0.1.0",
+      elixir: "~> 1.20",
+      start_permanent: Mix.env() == :prod,
+      deps: deps()
+    ]
+  end
+
+  # Run "mix help compile.app" to learn about applications.
+  def application do
+    [
+      extra_applications: [:logger]
+    ]
+  end
+
+  # Run "mix help deps" to learn about dependencies.
+  defp deps do
+    [
+      {:ecto, "~> 3.14"},
+      {:egit, path: "../egit"},
+      {:yaml_elixir, "~> 2.12"},
+      {:ymlr, "~> 5.1"},
+      {:mime, "~> 2.0"},
+      {:stream_data, "~> 1.2", only: :test}
+    ]
+  end
+end
