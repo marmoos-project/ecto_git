@@ -17,12 +17,22 @@ defmodule GitStore.Schema do
   `document "notes" do ... end` defines an Ecto schema, whose `@primary_key`
   is:
 
-    * unset - a UUID `:id`, `{:id, :binary_id, autogenerate: true}`
     * `:singleton` - none of its own: the only document of its schema in a
       repository, at `<name>.<ext>` at its root, `name` being the source
       (`document "meta"` is `meta.md`). Ecto still needs a primary key: it is
       the hidden boolean field `:__singleton__`, never stored
-    * anything else is left to Ecto
+    * `{name, :utc_datetime, opts}` - a date and time key. With
+      `autogenerate: true`, the adapter sets it to the current time on
+      insert, unless given, truncated to the `:truncate` option: `:second`
+      (default), `:minute`, `:hour` or `:day`. Two documents generated within
+      the same truncated time conflict, as any two with the same key
+    * anything else, unset too, is left to Ecto: the adapter generates
+      `:binary_id` keys (UUIDs), not `:id` ones
+
+  Ecto lets an adapter autogenerate `:id` and `:binary_id` keys only, so
+  `document/2` takes `:autogenerate` and `:truncate` off a `:utc_datetime`
+  key before Ecto sees it, and marks it `read_after_writes: true` instead:
+  Ecto then reads back the value the adapter generated.
 
   Any other document is at `<source>/<primary key fields joined by _>.<ext>`,
   relative to its repository's root. The source is the struct's
@@ -94,6 +104,7 @@ defmodule GitStore.Schema do
       @__git_schema__ nil
       @__git_singleton__ false
       @__git_body__ nil
+      @__git_autogenerate__ nil
       @__git_codec__ unquote(codec)
       @__git_version__ unquote(@api_version)
       Module.register_attribute(__MODULE__, :__git_collections__, accumulate: true)
@@ -125,6 +136,7 @@ defmodule GitStore.Schema do
       def __git_schema__(:codec), do: @__git_codec__
       def __git_schema__(:version), do: @__git_version__
       def __git_schema__(:singleton), do: @__git_singleton__
+      def __git_schema__(:autogenerate), do: @__git_autogenerate__
     end
   end
 
@@ -180,18 +192,50 @@ defmodule GitStore.Schema do
     one_definition!(module)
 
     case Module.get_attribute(module, :primary_key) do
-      nil ->
-        Module.put_attribute(module, :primary_key, {:id, :binary_id, autogenerate: true})
-
       :singleton ->
         Module.put_attribute(module, :primary_key, {@singleton, :boolean, default: true})
         Module.put_attribute(module, :__git_singleton__, true)
 
-      _other ->
+      {name, :utc_datetime, opts} when is_list(opts) ->
+        opts = datetime_key!(module, name, opts)
+        Module.put_attribute(module, :primary_key, {name, :utc_datetime, opts})
+
+      nil ->
         :ok
+
+      other ->
+        Module.put_attribute(module, :primary_key, other)
     end
 
     Module.put_attribute(module, :__git_schema__, source)
+  end
+
+  @truncates [:second, :minute, :hour, :day]
+
+  # The adapter generates it: Ecto must read it back, not generate it.
+  defp datetime_key!(module, name, opts) do
+    {autogenerate, opts} = Keyword.pop(opts, :autogenerate, false)
+    {truncate, opts} = Keyword.pop(opts, :truncate)
+
+    cond do
+      autogenerate not in [true, false] ->
+        raise ArgumentError,
+              "a :utc_datetime primary key takes autogenerate: true or false, in #{inspect(module)}"
+
+      truncate != nil and not autogenerate ->
+        raise ArgumentError, ":truncate needs autogenerate: true, in #{inspect(module)}"
+
+      autogenerate and (truncate || :second) not in @truncates ->
+        raise ArgumentError,
+              ":truncate must be one of #{inspect(@truncates)}, got: #{inspect(truncate)}"
+
+      autogenerate ->
+        Module.put_attribute(module, :__git_autogenerate__, {name, truncate || :second})
+        Keyword.put(opts, :read_after_writes, true)
+
+      true ->
+        opts
+    end
   end
 
   @doc false
@@ -338,6 +382,13 @@ defmodule GitStore.Schema do
   def singleton?(schema), do: git_schema(schema, :singleton, false)
 
   @doc """
+  The primary key field the adapter generates, and its truncation:
+  `{field, truncate}`, or `nil`. See [Documents](#module-documents).
+  """
+  @spec autogenerate(module()) :: {atom(), :second | :minute | :hour | :day} | nil
+  def autogenerate(schema), do: git_schema(schema, :autogenerate, nil)
+
+  @doc """
   The codec of `schema`, `GitStore.Codec.Markdown` if it does not use
   `GitStore.Schema`, as an embedded schema.
   """
@@ -433,7 +484,8 @@ defmodule GitStore.Schema do
   @doc """
   The path of a document: `root`, then `source`, then the primary key
   fields, joined by `_`, with the extension `ext`. A singleton's is `root`,
-  then `<source>.<ext>`.
+  then `<source>.<ext>`. A `DateTime` is written in the ISO 8601 basic
+  format, `20261111T103000Z`, which a file name can hold.
   """
   @spec path(map(), map(), keyword(), String.t()) :: Path.t()
   def path(%{path: root}, %{schema: schema, source: source}, fields, ext) do
@@ -443,11 +495,14 @@ defmodule GitStore.Schema do
       filename =
         :primary_key
         |> schema.__schema__()
-        |> Enum.map_join("_", &"#{Keyword.fetch!(fields, &1)}")
+        |> Enum.map_join("_", &segment(Keyword.fetch!(fields, &1)))
 
       Path.join([root, source, "#{filename}.#{ext}"])
     end
   end
+
+  defp segment(%DateTime{} = at), do: DateTime.to_iso8601(at, :basic)
+  defp segment(value), do: to_string(value)
 
   @doc """
   Dumps a schema struct as a document, with the schema's codec.

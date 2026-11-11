@@ -15,11 +15,12 @@ end
 
 defmodule GitStore.Test.LogEntry do
   @moduledoc """
-  A document with the default UUID `:id`, a body and timestamps, in the
-  `logbook` collection of a `GitStore.Test.Voyage`: a fixture for the tests.
+  A document with a UUID `:id`, a body and timestamps, in the `logbook`
+  collection of a `GitStore.Test.Voyage`: a fixture for the tests.
   """
   use GitStore.Schema
 
+  @primary_key {:id, :binary_id, autogenerate: true}
   document "logbook" do
     body(:message)
     timestamps()

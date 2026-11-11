@@ -1,7 +1,15 @@
 defmodule GitStore.AdapterSchemaTest do
   use ExUnit.Case, async: true
 
-  import Ecto.Changeset, only: [change: 2, optimistic_lock: 2, put_embed: 3, unique_constraint: 2]
+  import Ecto.Changeset,
+    only: [
+      change: 1,
+      change: 2,
+      optimistic_lock: 2,
+      put_embed: 3,
+      unique_constraint: 2,
+      unique_constraint: 3
+    ]
 
   alias GitStore.Codec.FrontMatter
   alias GitStore.Test.LogEntry
@@ -28,6 +36,24 @@ defmodule GitStore.AdapterSchemaTest do
 
       body(:text)
       embeds_one(:item, Item)
+    end
+  end
+
+  defmodule Dated do
+    use GitStore.Schema
+
+    @primary_key {:at, :utc_datetime, autogenerate: true}
+    document "dated" do
+      field(:title, :string)
+    end
+  end
+
+  defmodule Hourly do
+    use GitStore.Schema
+
+    @primary_key {:at, :utc_datetime, autogenerate: true, truncate: :hour}
+    document "hourly" do
+      field(:title, :string)
     end
   end
 
@@ -446,11 +472,51 @@ defmodule GitStore.AdapterSchemaTest do
       assert_raise ArgumentError, ~r/no :id sequence/, fn -> Adapter.autogenerate(:id) end
     end
 
-    test "fills in the default UUID :id", %{dir: dir} do
+    test "fills in a UUID :id", %{dir: dir} do
       entry = Repo.insert!(%LogEntry{message: "Rounding the cape"})
 
       assert {:ok, _} = Ecto.UUID.cast(entry.id)
       assert {_, "Rounding the cape"} = document(dir, "logbook/#{entry.id}.md")
+    end
+
+    test "generates a :utc_datetime key, truncated to the second", %{dir: dir} do
+      before = DateTime.utc_now() |> DateTime.truncate(:second)
+      dated = Repo.insert!(%Dated{title: "Now"})
+
+      assert %DateTime{microsecond: {0, 0}} = dated.at
+      assert DateTime.compare(dated.at, before) != :lt
+      file = "dated/#{DateTime.to_iso8601(dated.at, :basic)}.md"
+      assert {%{"title" => "Now"}, _} = document(dir, file)
+
+      assert {:ok, %Dated{at: at}} = GitStore.read(Repo, Dated, file)
+      assert at == dated.at
+      assert Repo.update!(change(dated, title: "Later")).at == dated.at
+    end
+
+    test "truncates a :utc_datetime key to the :truncate option" do
+      hourly = Repo.insert!(%Hourly{title: "Now"})
+      assert %DateTime{minute: 0, second: 0} = hourly.at
+
+      assert {:error, changeset} =
+               %Hourly{title: "Again"}
+               |> change()
+               |> unique_constraint(:at, name: "hourly_id_index")
+               |> Repo.insert()
+
+      assert changeset.errors[:at]
+    end
+
+    test "keeps a :utc_datetime key given", %{dir: dir} do
+      dated = Repo.insert!(%Dated{at: ~U[2026-11-11 10:30:00Z], title: "Then"})
+
+      assert dated.at == ~U[2026-11-11 10:30:00Z]
+      assert {%{"title" => "Then"}, _} = document(dir, "dated/20261111T103000Z.md")
+    end
+
+    test "now/1 truncates" do
+      assert %DateTime{microsecond: {0, 0}} = Adapter.now(:second)
+      assert %DateTime{second: 0} = Adapter.now(:minute)
+      assert %DateTime{hour: 0, minute: 0, second: 0} = Adapter.now(:day)
     end
 
     test "keeps an :id given" do
