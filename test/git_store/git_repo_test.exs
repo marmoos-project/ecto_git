@@ -1,0 +1,255 @@
+defmodule GitStore.GitRepoTest do
+  use ExUnit.Case, async: true
+
+  alias GitStore.GitRepo
+  alias GitStore.GitRepo.Worker
+  alias GitStore.Test.{Trip, Voyage}
+
+  defmodule Repo do
+    use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter
+  end
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    root = Path.join(dir, "repos")
+    start_supervised!({Repo, path: root, flat: true})
+
+    origin = Path.join(dir, "trip.git")
+    seed = Path.join(dir, "seed")
+    git!(dir, ["init", "-q", "--bare", "-b", "main", origin])
+    git!(dir, ["clone", "-q", origin, seed])
+    commit!(seed, "meta.md", "---\napi_version: 1\nname: Out\n---\n", "meta")
+    git!(seed, ["push", "-q", "origin", "HEAD:main"])
+
+    %{root: root, origin: origin, seed: seed, uri: URI.new!("file://#{origin}")}
+  end
+
+  defp git!(dir, args) do
+    {out, 0} =
+      System.cmd("git", ["-c", "user.email=t@t", "-c", "user.name=t" | args],
+        cd: dir,
+        stderr_to_stdout: true
+      )
+
+    out
+  end
+
+  defp commit!(dir, file, content, message) do
+    File.write!(Path.join(dir, file), content)
+    git!(dir, ["add", file])
+    git!(dir, ["commit", "-q", "-m", message])
+  end
+
+  defp log(dir, ref \\ "HEAD"),
+    do: dir |> git!(["log", "--format=%s", ref]) |> String.split("\n", trim: true)
+
+  defp checkout!(uri) do
+    {:ok, git_repo} = uri |> GitRepo.init() |> GitRepo.checkout(Repo, Voyage)
+    git_repo
+  end
+
+  test "init/1 makes the reference the origin remote", %{uri: uri} do
+    assert GitRepo.init(uri) == %GitRepo{path: nil, remotes: %{"origin" => uri}, branches: %{}}
+  end
+
+  test "prefix/2 is the repo's name and the origin's last segment", %{uri: uri} do
+    assert GitRepo.prefix(Voyage, uri) == "voyage-trip"
+    assert GitRepo.prefix(Voyage, URI.new!("https://host/a/ship/")) == "voyage-ship"
+    assert_raise ArgumentError, ~r/is not a repo/, fn -> GitRepo.prefix(Trip, uri) end
+  end
+
+  describe "checkout/4" do
+    test "clones into the Ecto repo's root, as <name>-<id>", %{root: root, uri: uri} do
+      git_repo = checkout!(uri)
+
+      assert git_repo.path == Path.join(root, "voyage-trip")
+      assert git_repo.remotes == %{"origin" => uri}
+      assert git_repo.branches == %{"main" => "origin"}
+
+      assert {:ok, %Trip{name: "Out"}} = GitStore.get(Repo, Voyage, :meta, prefix: "voyage-trip")
+    end
+
+    test "writes the other remotes", %{root: root, uri: uri} do
+      {:ok, git_repo} = uri |> GitRepo.init() |> GitRepo.add_remote("backup", "file:///srv/b")
+      {:ok, git_repo} = GitRepo.checkout(git_repo, Repo, Voyage)
+
+      assert git_repo.remotes["backup"] == URI.new!("file:///srv/b")
+
+      assert git!(Path.join(root, "voyage-trip"), ["config", "remote.backup.url"]) ==
+               "file:///srv/b\n"
+    end
+
+    test "a repository already there is written, not cloned again", %{uri: uri} do
+      checkout!(uri)
+      {:ok, git_repo} = uri |> GitRepo.init() |> GitRepo.add_remote("backup", "file:///srv/b")
+
+      assert {:ok, %GitRepo{remotes: %{"backup" => _, "origin" => _}}} =
+               GitRepo.checkout(git_repo, Repo, Voyage)
+    end
+
+    test "errors", %{tmp_dir: dir, uri: uri} do
+      assert {:error, _} =
+               "file://#{dir}/missing.git"
+               |> URI.new!()
+               |> GitRepo.init()
+               |> GitRepo.checkout(Repo, Voyage)
+
+      assert_raise ArgumentError, ~r/no origin remote/, fn ->
+        GitRepo.checkout(%GitRepo{}, Repo, Voyage)
+      end
+
+      assert_raise ArgumentError, ~r/is not a repo/, fn ->
+        uri |> GitRepo.init() |> GitRepo.checkout(Repo, Trip)
+      end
+    end
+  end
+
+  describe "read/1 and write/1" do
+    test "round trip through .git/config", %{uri: uri} do
+      git_repo = checkout!(uri)
+
+      changed = %{
+        git_repo
+        | remotes: %{"origin" => uri, "up" => URI.new!("https://host/up.git")},
+          branches: %{"main" => "up"}
+      }
+
+      assert :ok = GitRepo.write(changed)
+      assert {:ok, ^changed} = GitRepo.read(git_repo.path)
+      assert git!(git_repo.path, ["config", "branch.main.merge"]) == "refs/heads/main\n"
+
+      # A remote left out is removed, a changed URL set.
+      assert :ok =
+               GitRepo.write(%{
+                 changed
+                 | remotes: %{"origin" => URI.new!("file:///srv/o")},
+                   branches: %{}
+               })
+
+      assert {:ok, %GitRepo{remotes: remotes}} = GitRepo.read(git_repo.path)
+      assert remotes == %{"origin" => URI.new!("file:///srv/o")}
+    end
+
+    test "write/1 needs a path, read/1 a repository", %{tmp_dir: dir, uri: uri} do
+      assert {:error, :not_checked_out} = uri |> GitRepo.init() |> GitRepo.write()
+      assert {:error, _} = GitRepo.read(Path.join(dir, "none"))
+    end
+  end
+
+  describe "add_remote/3 and del_remote/2" do
+    test "without a path, change the struct only", %{uri: uri} do
+      git_repo = GitRepo.init(uri)
+
+      assert {:ok, %GitRepo{remotes: %{"up" => %URI{host: "host"}}} = with_up} =
+               GitRepo.add_remote(git_repo, "up", URI.new!("https://host/up.git"))
+
+      assert {:error, {:exists, "up"}} = GitRepo.add_remote(with_up, "up", "https://other")
+      assert {:ok, ^git_repo} = GitRepo.del_remote(with_up, "up")
+      assert {:error, {:not_found, "up"}} = GitRepo.del_remote(git_repo, "up")
+    end
+
+    test "once checked out, change .git/config too", %{uri: uri} do
+      git_repo = checkout!(uri)
+
+      {:ok, git_repo} = GitRepo.add_remote(git_repo, "up", "https://host/up.git")
+      assert git!(git_repo.path, ["config", "remote.up.url"]) == "https://host/up.git\n"
+      assert {:ok, ^git_repo} = GitRepo.read(git_repo.path)
+
+      {:ok, git_repo} = GitRepo.del_remote(git_repo, "origin")
+      assert git_repo.branches == %{}
+      assert {:ok, %GitRepo{remotes: remotes}} = GitRepo.read(git_repo.path)
+      assert Map.keys(remotes) == ["up"]
+    end
+  end
+
+  describe "push/3" do
+    test "pushes the current branch to its remote", %{origin: origin, uri: uri} do
+      git_repo = checkout!(uri)
+      commit!(git_repo.path, "a.md", "a", "a")
+
+      assert :ok = GitRepo.push(git_repo)
+      assert log(origin, "main") == ["a", "meta"]
+    end
+
+    test "what the Ecto repo commits", %{origin: origin, uri: uri} do
+      git_repo = checkout!(uri)
+      Repo.insert!(GitStore.build(Voyage, :logbook, message: "Cape"), prefix: "voyage-trip")
+
+      assert :ok = GitRepo.push(git_repo, "origin")
+      assert [_insert, "meta"] = log(origin, "main")
+    end
+
+    test "errors", %{uri: uri} do
+      assert {:error, :not_checked_out} = uri |> GitRepo.init() |> GitRepo.push()
+
+      git_repo = checkout!(uri)
+      assert {:error, {:not_found, "nope"}} = GitRepo.push(git_repo, "nope")
+
+      {:ok, git_repo} = GitRepo.add_remote(git_repo, "gone", "file:///nonexistent/gone.git")
+      assert {:error, _} = GitRepo.push(git_repo, "gone")
+    end
+  end
+
+  describe "pull/3" do
+    test "fast-forwards the working tree", %{seed: seed, uri: uri} do
+      git_repo = checkout!(uri)
+      commit!(seed, "b.md", "b", "b")
+      git!(seed, ["push", "-q", "origin", "HEAD:main"])
+
+      assert :ok = GitRepo.pull(git_repo)
+      assert File.read!(Path.join(git_repo.path, "b.md")) == "b"
+      assert log(git_repo.path) == ["b", "meta"]
+      assert git!(git_repo.path, ["status", "--porcelain"]) == ""
+
+      assert :ok = GitRepo.pull(git_repo)
+    end
+
+    test "diverged history is an error, the working tree left as it was", %{seed: seed, uri: uri} do
+      git_repo = checkout!(uri)
+      commit!(git_repo.path, "a.md", "a", "a")
+      commit!(seed, "b.md", "b", "b")
+      git!(seed, ["push", "-q", "origin", "HEAD:main"])
+
+      assert {:error, :diverged} = GitRepo.pull(git_repo)
+      assert log(git_repo.path) == ["a", "meta"]
+      refute File.exists?(Path.join(git_repo.path, "b.md"))
+      assert git!(git_repo.path, ["status", "--porcelain"]) == ""
+    end
+
+    test "errors", %{uri: uri} do
+      assert {:error, :not_checked_out} = uri |> GitRepo.init() |> GitRepo.pull()
+
+      git_repo = checkout!(uri)
+      git!(git_repo.path, ["checkout", "-q", "-b", "local"])
+      assert {:error, {:no_remote, "origin/local"}} = GitRepo.pull(git_repo)
+
+      git!(git_repo.path, ["checkout", "-q", "--detach"])
+      assert {:error, :detached} = GitRepo.pull(git_repo)
+    end
+  end
+
+  describe "Worker" do
+    test "start/2 and await/2" do
+      ref = Worker.start(fn -> :done end)
+      assert Worker.await(ref, 1_000) == :done
+      assert Worker.await(make_ref(), 0) == {:error, :timeout}
+    end
+
+    test "run/2 stops a task past its timeout" do
+      parent = self()
+
+      assert {:error, :timeout} =
+               Worker.run(fn -> send(parent, {:task, self()}) && Process.sleep(:infinity) end, 50)
+
+      assert_received {:task, pid}
+      refute Process.alive?(pid)
+      refute_received {Worker, _, _}
+    end
+
+    test "a raise is an error result" do
+      assert {:error, {:exit, message}} = Worker.run(fn -> raise "boom" end, 1_000)
+      assert message =~ "boom"
+    end
+  end
+end
