@@ -9,11 +9,17 @@ defmodule GitStore.Adapter do
   Each write outside of a transaction is a commit. `:message`, an option of
   the write or of `Repo.transaction/2`, gives its message.
 
+  A document is at the path its codec gives from its source, the struct's
+  `__meta__.source`, and its primary key (see `GitStore.Schema`).
+
   An update changing the primary key moves the document, and the directory
-  of each of its `has_many` relations with a `:path_key`
-  (`GitStore.Schema.relation_dir/2`), in the same commit. A target
-  directory holding files is a conflict on `"<source>_<relation>_index"`, and
-  nothing is written. A delete leaves those directories.
+  of each of its collections (`GitStore.Schema.collection_dir/2`), in the
+  same commit. A target directory holding files is a conflict on
+  `"<source>_<collection>_index"`, and nothing is written. A delete leaves
+  those directories.
+
+  Unique constraint errors are named after the schema's own source, not the
+  collection directory a document is in: `"<source>_id_index"`.
 
   ## Repositories
 
@@ -242,12 +248,12 @@ defmodule GitStore.Adapter do
       with {:ok, document, body} <- read_document(meta, codec, rel),
            :ok <- check_filters(schema_meta, codec, document, filters),
            {:ok, new_rel} <- new_path(meta, schema_meta, fields, filters, rel),
-           {:ok, moves} <- path_key_moves(meta, schema_meta, fields, filters) do
+           {:ok, moves} <- collection_moves(meta, schema_meta, fields, filters) do
         message = opts[:message] || "update #{new_rel}"
         Enum.each(moves, fn {from, to} -> move_dir!(meta, from, to, message) end)
         touch(meta, rel, message)
         touch(meta, new_rel, message)
-        {new_body, changes} = pop_body(schema_meta, stored(schema_meta, fields), body)
+        {new_body, changes} = pop_body(schema_meta, stored(fields), body)
         write!(meta, new_rel, encode!(codec, new_rel, Map.merge(document, changes), new_body))
         if new_rel != rel, do: remove!(meta, rel)
 
@@ -282,7 +288,7 @@ defmodule GitStore.Adapter do
   link's path, where git expects a submodule that is not checked out.
 
   A gitlink records the linked repository's `HEAD`, which must exist. It is
-  restored by a rollback, as files are. Used by `GitStore.link/5`.
+  restored by a rollback, as files are.
   """
   @spec put_links!(adapter_meta(), %{Path.t() => String.t() | nil}, String.t()) :: :ok
   def put_links!(meta, links, message) do
@@ -529,14 +535,14 @@ defmodule GitStore.Adapter do
     Process.put(key(meta), %{state | repos: Map.delete(state.repos, path)})
   end
 
-  defp put_new(meta, %{source: source} = schema_meta, fields, on_conflict, opts) do
+  defp put_new(meta, schema_meta, fields, on_conflict, opts) do
     %{codec: codec, api_version: api_version} = context!(schema_meta)
     rel = relative_path!(meta, schema_meta, fields)
     action = conflict_action(on_conflict)
 
     case File.exists?(absolute(meta, rel)) and action do
       :raise ->
-        {:invalid, unique(source)}
+        {:invalid, unique(schema_meta)}
 
       :nothing ->
         :nothing
@@ -544,7 +550,7 @@ defmodule GitStore.Adapter do
       _ ->
         ensure_repository!(meta)
         touch(meta, rel, opts[:message] || "insert #{rel}")
-        {body, document} = pop_body(schema_meta, stored(schema_meta, fields), nil)
+        {body, document} = pop_body(schema_meta, stored(fields), nil)
         document = Map.put(document, "api_version", api_version)
         write!(meta, rel, encode!(codec, rel, document, body))
 
@@ -561,8 +567,8 @@ defmodule GitStore.Adapter do
           "#{inspect(__MODULE__)} does not support on_conflict: #{inspect(on_conflict)}"
   end
 
-  # The name `unique_constraint(:id)` looks for.
-  defp unique(source), do: [unique: "#{source}_id_index"]
+  # The name `unique_constraint(:id)` looks for, the same in any collection.
+  defp unique(%{schema: schema}), do: [unique: "#{schema.__schema__(:source)}_id_index"]
 
   defp context!(%{context: context, schema: schema}) do
     # Ecto does not give insert_all the schema's context.
@@ -585,42 +591,43 @@ defmodule GitStore.Adapter do
     end
   end
 
-  defp new_path(meta, %{source: source} = schema_meta, fields, filters, rel) do
+  defp new_path(meta, schema_meta, fields, filters, rel) do
     new_rel = relative_path!(meta, schema_meta, Keyword.merge(filters, fields))
 
     if new_rel != rel and File.exists?(absolute(meta, new_rel)),
-      do: {:invalid, unique(source)},
+      do: {:invalid, unique(schema_meta)},
       else: {:ok, new_rel}
   end
 
-  # The directories of :path_key relations follow the primary key: those to
-  # move, old and new, all checked before anything is written. A missing old
+  # The directories of the collections follow the primary key: those to move,
+  # old and new, all checked before anything is written. A missing old
   # directory has nothing to move; a target holding files is a conflict.
-  defp path_key_moves(meta, %{schema: schema, source: source} = schema_meta, fields, filters) do
-    old_pk = primary_key(schema, filters)
-    new_pk = primary_key(schema, Keyword.merge(filters, fields))
+  defp collection_moves(meta, %{schema: schema, source: source} = schema_meta, fields, filters) do
+    old = document(schema, source, filters)
+    new = document(schema, source, Keyword.merge(filters, fields))
 
     moves =
-      for {name, %{path_key: path_key}} <- context!(schema_meta).relations,
-          path_key != nil,
-          old_pk != new_pk,
-          from = relation_dir!(schema, old_pk, name),
-          to = relation_dir!(schema, new_pk, name),
+      for {name, _related} <- context!(schema_meta).collections,
+          old != new,
+          from = collection_dir!(old, name),
+          to = collection_dir!(new, name),
           from != to and File.dir?(absolute(meta, from)),
           do: {name, from, to}
 
     case Enum.find(moves, fn {_name, _from, to} -> files(meta, to) != [] end) do
       nil -> {:ok, Enum.map(moves, fn {_name, from, to} -> {from, to} end)}
-      {name, _from, _to} -> {:invalid, [unique: "#{source}_#{name}_index"]}
+      {name, _from, _to} -> {:invalid, [unique: "#{schema.__schema__(:source)}_#{name}_index"]}
     end
   end
 
-  defp primary_key(schema, fields) do
-    for field <- schema.__schema__(:primary_key), do: {field, Keyword.get(fields, field)}
+  # A struct with the primary key in `fields`, at `source`.
+  defp document(schema, source, fields) do
+    pk = for field <- schema.__schema__(:primary_key), do: {field, Keyword.get(fields, field)}
+    schema |> struct(pk) |> Ecto.put_meta(source: source)
   end
 
-  defp relation_dir!(schema, pk, name) do
-    case Schema.relation_dir(struct(schema, pk), name) do
+  defp collection_dir!(%schema{} = struct, name) do
+    case Schema.collection_dir(struct, name) do
       {:ok, dir} -> dir
       {:error, :unsafe_path} -> raise ArgumentError, "unsafe path for #{inspect(schema)}.#{name}"
     end
@@ -679,11 +686,8 @@ defmodule GitStore.Adapter do
 
   defp absolute(meta, rel), do: Path.join(meta.path, rel)
 
-  # The directory field is the document's location, not part of it.
-  defp stored(schema_meta, fields) do
-    fields
-    |> Keyword.delete(context!(schema_meta).dir)
-    |> Map.new(fn {field, value} -> {to_string(field), value} end)
+  defp stored(fields) do
+    Map.new(fields, fn {field, value} -> {to_string(field), value} end)
   end
 
   defp pop_body(schema_meta, document, default) do
@@ -717,7 +721,7 @@ defmodule GitStore.Adapter do
   # Filter values are dumped, stored ones were read back through the codec.
   # The primary key already found the file.
   defp check_filters(%{schema: schema} = schema_meta, codec, document, filters) do
-    expected = stored(schema_meta, Keyword.drop(filters, [:id | schema.__schema__(:primary_key)]))
+    expected = stored(Keyword.drop(filters, [:id | schema.__schema__(:primary_key)]))
 
     with {:ok, content} <- codec.encode(expected, nil),
          {:ok, expected, _} <- codec.decode(content),

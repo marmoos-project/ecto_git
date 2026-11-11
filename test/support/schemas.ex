@@ -10,20 +10,18 @@ defmodule GitStore.Test.Trip do
     field(:name, :string)
     body(:description)
 
-    has_many(:logbook, GitStore.Test.LogEntry, layout: :dir)
+    collection(:logbook, GitStore.Test.LogEntry)
   end
 end
 
 defmodule GitStore.Test.LogEntry do
   @moduledoc """
   A document with a generated `:path`, a body and timestamps, in the
-  `logbook/` of a `GitStore.Test.Trip`: a fixture for the tests.
+  `logbook` collection of a `GitStore.Test.Trip`: a fixture for the tests.
   """
   use GitStore.Schema
 
   schema "logbook" do
-    belongs_to(:trip, GitStore.Test.Trip, layout: :dir)
-
     body(:message)
     timestamps()
   end

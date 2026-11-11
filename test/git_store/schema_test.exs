@@ -62,7 +62,7 @@ defmodule GitStore.SchemaTest do
   describe "the primary key" do
     test "defaults to a string :path" do
       assert Typed.__schema__(:primary_key) == [:id]
-      assert LogEntry.__schema__(:primary_key) == [:path, :dir]
+      assert LogEntry.__schema__(:primary_key) == [:path]
       assert LogEntry.__schema__(:type, :path) == :string
       assert %LogEntry{}.path == nil
     end

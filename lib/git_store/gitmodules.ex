@@ -3,7 +3,7 @@ defmodule GitStore.Gitmodules do
   Reads and writes a repository's `.gitmodules`, where its submodules are
   declared.
 
-  A relation stored as a submodule is never checked out: its `url` names a
+  A submodule written here is never checked out: its `url` names a
   repository next to this one, `../<id>`, `id` being the repository's Ecto
   prefix (see `GitStore.Adapter.repository/2`). As a relative URL,
   git resolves it against the superproject's remote, so a server holding the

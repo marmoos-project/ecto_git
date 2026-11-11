@@ -19,7 +19,7 @@ defmodule GitStore.AdapterPrefixTest do
     @primary_key {:path, "meta"}
     schema "/" do
       field(:title, :string)
-      has_many(:notes, GitStore.AdapterPrefixTest.Note, layout: :dir)
+      collection(:notes, GitStore.AdapterPrefixTest.Note)
     end
   end
 
@@ -28,7 +28,6 @@ defmodule GitStore.AdapterPrefixTest do
 
     @primary_key {:id, :string, autogenerate: false}
     schema "notes" do
-      belongs_to(:trip, Trip, layout: :dir)
       field(:title, :string)
     end
   end

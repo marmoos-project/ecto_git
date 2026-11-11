@@ -14,7 +14,6 @@ defmodule GitStore do
   """
 
   alias GitStore.Adapter
-  alias GitStore.Gitmodules
   alias GitStore.Schema
 
   require Logger
@@ -30,12 +29,6 @@ defmodule GitStore do
 
   @type read_opt :: {:prefix, String.t() | nil}
 
-  @type load_error ::
-          {:not_fetched, String.t()}
-          | File.posix()
-          | Gitmodules.parse_error()
-          | Gitmodules.link_error()
-
   @type load_opt ::
           {:prefix, String.t() | nil}
           | {:limit, non_neg_integer() | nil}
@@ -49,9 +42,12 @@ defmodule GitStore do
 
   `repo` is the Repo module; its dynamic repo, if one is set, is the one read.
 
-  The `GitStore.Schema.dir_field/1`, if the schema has one, is set to
-  the directory of `path`, and the struct's prefix to the `:prefix` option.
-  Relations are not read: see `load/4`.
+  The struct's prefix is the `:prefix` option, and its source the directory
+  of `path` its primary key leaves: `notes/2026/03.md` of a document whose
+  primary key is `"2026/03"` has the source `"notes"`, and is in the
+  collection there, if any. A document whose primary key does not give its
+  file name keeps its schema's source. Collections are not read: see
+  `load/4`.
 
   Options:
 
@@ -66,250 +62,121 @@ defmodule GitStore do
     with {:ok, rel} <- safe_relative(path),
          {:ok, string} <- File.read(Path.join(root(repo, prefix), rel)),
          {:ok, struct} <- Schema.load(schema, string) do
-      {:ok, struct |> put_dir(rel) |> Ecto.put_meta(prefix: prefix)}
+      {:ok, Ecto.put_meta(struct, prefix: prefix, source: source_of(struct, rel))}
     end
   end
 
-  defp put_dir(%schema{} = struct, rel) do
-    case Schema.dir_field(schema) do
-      nil -> struct
-      field -> Map.put(struct, field, rel_dirname(rel))
+  # What `rel` is in, given the struct's file name from its primary key.
+  defp source_of(%schema{} = struct, rel) do
+    fields = Ecto.primary_key(struct)
+
+    if Enum.any?(fields, fn {_field, value} -> is_nil(value) end) do
+      schema.__schema__(:source)
+    else
+      file = Path.relative_to(path_in(struct, "/", fields), "/")
+
+      cond do
+        rel == file -> "/"
+        String.ends_with?(rel, "/" <> file) -> String.trim_trailing(rel, "/" <> file)
+        true -> schema.__schema__(:source)
+      end
     end
   end
 
-  # The repository's root is "", which `Path.join/1` skips.
-  defp rel_dirname(rel) do
-    case Path.dirname(rel) do
-      "." -> ""
-      dir -> dir
-    end
+  # The path of `struct`'s document under `root`, in the empty source.
+  defp path_in(%schema{}, root, fields) do
+    codec!(schema).path(%{path: root}, %{schema: schema, source: ""}, fields)
   end
 
   @doc """
-  Reads the relation `relation` of `parent`, declared with
-  `GitStore.Schema.has_many/3` or `belongs_to/3`, with `read/4`.
+  Reads the collection `name` of `parent`, declared with
+  `GitStore.Schema.collection/2`, with `read/4`: the documents directly in
+  its directory (`GitStore.Schema.collection_dir/2`) with the codec's
+  extension, sorted by file name. Their source is that directory.
 
-  `parent` is a struct, in its repository, or, for a `has_many` relation, a
-  schema, whose relation is at the root of the repository. A `has_many`
-  relation is a list, a `belongs_to` one a struct, or `nil`:
-
-    * `has_many`, `layout: :dir` - the documents directly in the relation's
-      directory, `GitStore.Schema.relation_dir/2`, with the codec's
-      extension, by file name. A missing directory is an empty relation, an
-      unsafe one `{:error, :unsafe_path}`.
-    * `has_many`, `layout: :submodule` - the root documents of the
-      repositories linked by the submodules directly under the relation's
-      path, by submodule name.
-    * `belongs_to`, `layout: :dir` - the document whose `has_many` directory
-      (the inverse relation's) `parent` is in, if `parent`'s directory field
-      is one. It must be at a fixed path: its primary key fields, but the
-      directory field, have defaults. An inverse with a `:path_key` cannot be
-      loaded: its directory does not give the parent back.
-    * `belongs_to`, `layout: :submodule` - the root document of the
-      repository linked by the submodule at the relation's path.
-
-  A submodule's repository is next to `parent`'s: see
-  `GitStore.Gitmodules`. If it is not there, it has not been
-  fetched: the error is `{:not_fetched, id}`. A missing root document there,
-  or a missing parent document, is a read error.
+  `parent` is a struct, in its repository, or the schema of a repository's
+  root document (`schema "/"`). A missing directory is an empty collection.
 
   Options:
 
     * `:prefix` - the repository, defaults to a struct parent's prefix
-    * `:order` - `:asc` (default) or `:desc`, the order of a `has_many`
-      relation's file or submodule names
-    * `:offset` - the number of documents of a `has_many` relation skipped,
-      after sorting, defaults to `0`
-    * `:limit` - the maximum number of documents of a `has_many` relation
-      read, defaults to all
+    * `:order` - `:asc` (default) or `:desc`, the order of the file names
+    * `:offset` - the number of documents skipped, after sorting, defaults
+      to `0`
+    * `:limit` - the maximum number of documents read, defaults to all
     * `:ignore_errors` - when `false` (default), stops at the first document
-      of a `has_many` relation that cannot be read, returning
-      `{:error, {path, reason}}`, `path` its file or submodule path; when
-      `true`, skips it. Either way, a warning is logged.
+      that cannot be read, returning `{:error, {path, reason}}`, `path`
+      relative to the repository; when `true`, skips it. Either way, a
+      warning is logged.
 
-  A `.gitmodules` that cannot be read or holds an unsafe link is
-  `{:error, {".gitmodules", reason}}`, see `GitStore.Gitmodules.links/1`.
-
-  Raises `ArgumentError` on an unknown relation, an invalid option, a
-  `belongs_to` relation of a schema rather than a struct, a `belongs_to`
-  relation with `layout: :dir` without an inverse, whose inverse has a
-  `:path_key`, or whose parent is not at a fixed path, and a `:path_key`
-  relation of a schema rather than a struct.
+  Raises `ArgumentError` on an unknown collection, an invalid option, or a
+  schema parent that is not a root.
   """
   @spec load(module(), Ecto.Schema.t() | module(), atom(), [load_opt()]) ::
-          {:ok, [Ecto.Schema.t()] | Ecto.Schema.t() | nil}
-          | {:error, File.posix() | :unsafe_path | {Path.t(), read_error() | load_error()}}
-  def load(repo, parent, relation, opts \\ []) do
-    schema = if is_atom(parent), do: parent, else: parent.__struct__
-    related = relation!(schema, relation)
+          {:ok, [Ecto.Schema.t()]}
+          | {:error, File.posix() | :unsafe_path | {Path.t(), read_error()}}
+  def load(repo, parent, name, opts \\ []) do
     opts = load_opts!(opts, parent)
-
-    if related.cardinality == :one and is_atom(parent) do
-      raise ArgumentError,
-            "#{inspect(schema)}.#{relation} is a belongs_to relation: it needs a struct"
-    end
-
-    load_relation(repo, parent, Map.put(related, :name, relation), opts)
-  end
-
-  defp relation!(schema, relation) do
-    case Schema.relations(schema) do
-      %{^relation => related} ->
-        related
-
-      _ ->
-        raise ArgumentError, "#{inspect(schema)} has no relation #{inspect(relation)}"
-    end
-  end
-
-  defp load_relation(repo, parent, %{cardinality: :many, layout: :dir} = related, opts) do
-    %{schema: schema} = related
+    parent = parent_struct!(parent)
+    schema = collection!(parent.__struct__, name)
     ext = "." <> codec!(schema).ext()
     root = root(repo, opts.prefix)
 
-    with {:ok, dir} <- relation_dir(parent, related),
+    with {:ok, dir} <- Schema.collection_dir(parent, name),
          {:ok, files} <- ls(Path.join(root, dir)) do
       files
       |> Enum.filter(&(Path.extname(&1) == ext and File.regular?(Path.join([root, dir, &1]))))
       |> page(opts)
       |> Enum.map(&Path.join(dir, &1))
-      |> read_all(fn rel -> read(repo, schema, rel, prefix: opts.prefix) end, opts)
+      |> read_all(
+        fn rel ->
+          with {:ok, struct} <- read(repo, schema, rel, prefix: opts.prefix),
+               do: {:ok, Ecto.put_meta(struct, source: dir)}
+        end,
+        opts
+      )
     end
   end
 
-  defp load_relation(repo, _parent, %{cardinality: :many, layout: :submodule} = related, opts) do
-    %{schema: schema, path: path} = related
-
-    with {:ok, links} <- links(repo, opts.prefix) do
-      links
-      |> Enum.filter(fn {link, _id} -> Path.dirname(link) == path end)
-      |> Map.new(fn {link, id} -> {Path.basename(link), id} end)
-      |> Map.keys()
-      |> page(opts)
-      |> Enum.map(&Path.join(path, &1))
-      |> read_all(fn link -> read_linked(repo, schema, Map.fetch!(links, link)) end, opts)
+  defp collection!(schema, name) do
+    case Schema.collections(schema) do
+      %{^name => related} -> related
+      _ -> raise ArgumentError, "#{inspect(schema)} has no collection #{inspect(name)}"
     end
   end
 
-  defp load_relation(repo, _parent, %{cardinality: :one, layout: :submodule} = related, opts) do
-    %{schema: schema, path: path} = related
-
-    with {:ok, links} <- links(repo, opts.prefix) do
-      case links do
-        %{^path => id} ->
-          with {:error, reason} <- read_linked(repo, schema, id), do: {:error, {path, reason}}
-
-        _ ->
-          {:ok, nil}
-      end
-    end
-  end
-
-  defp load_relation(repo, %schema{} = parent, %{cardinality: :one, layout: :dir} = related, opts) do
-    dir = Map.fetch!(parent, Schema.dir_field(schema))
-
-    case parent_of(dir, has_many_path!(schema, related)) do
-      nil ->
-        {:ok, nil}
-
-      parent_dir ->
-        rel = fixed_path!(root(repo, opts.prefix), related.schema, parent_dir)
-
-        if rel_dirname(rel) == parent_dir do
-          with {:error, reason} <- read(repo, related.schema, rel, prefix: opts.prefix),
-               do: {:error, {rel, reason}}
-        else
-          {:ok, nil}
-        end
-    end
-  end
-
-  # A schema's relation is at the root of the repository.
-  defp relation_dir(parent, %{name: name} = related) when is_atom(parent) do
-    if related.path_key do
+  # A root schema stands for its document.
+  defp parent_struct!(schema) when is_atom(schema) do
+    if schema.__schema__(:source) != "/" do
       raise ArgumentError,
-            "#{inspect(parent)}.#{name} has a :path_key: loading it needs a struct"
+            "#{inspect(schema)} is not the root of a repository: loading a collection needs a struct"
     end
 
-    safe_relative(related.path)
+    struct(schema)
   end
 
-  defp relation_dir(parent, %{name: name}), do: Schema.relation_dir(parent, name)
+  defp parent_struct!(struct), do: struct
 
-  # The directory the parent's has_many relation keeps this document in.
-  defp has_many_path!(schema, %{name: name, schema: parent}) do
-    case Schema.inverse(schema, name) do
-      {:ok, inverse} when inverse != nil ->
-        case Schema.relations(parent)[inverse] do
-          %{path_key: nil, path: path} ->
-            path
+  @doc """
+  A `schema` struct in `parent`'s collection `name`, with `attrs`: its
+  source is the collection's directory and its prefix `parent`'s, so that
+  `Repo.insert/2` writes it there.
 
-          %{path_key: path_key} ->
-            raise ArgumentError,
-                  "cannot load #{inspect(schema)}.#{name}: #{inspect(parent)}.#{inverse} " <>
-                    "has a :path_key (#{inspect(path_key)}), its directory does not give " <>
-                    "the parent back"
-        end
+  Raises `ArgumentError` on an unknown collection, or a directory that
+  would leave the repository.
+  """
+  @spec build(Ecto.Schema.t(), atom(), map() | keyword()) :: Ecto.Schema.t()
+  def build(%parent_schema{} = parent, name, attrs \\ %{}) do
+    schema = collection!(parent_schema, name)
 
-      other ->
-        raise ArgumentError,
-              "cannot load #{inspect(schema)}.#{name}: no inverse relation in " <>
-                "#{inspect(parent)} (#{inspect(other)})"
-    end
-  end
+    case Schema.collection_dir(parent, name) do
+      {:ok, dir} ->
+        schema
+        |> struct!(attrs)
+        |> Ecto.put_meta(source: dir, prefix: prefix(parent))
 
-  # The directory of the document whose relation directory is `dir`, nil if
-  # `dir` is not one.
-  defp parent_of(dir, subdir) do
-    dir = Path.split(dir)
-    subdir = Path.split(subdir)
-    {parent, tail} = Enum.split(dir, max(length(dir) - length(subdir), 0))
-
-    # The repository's root is "", which `Path.join/1` skips.
-    if tail == subdir, do: Path.join(["" | parent]), else: nil
-  end
-
-  # The path of `schema`'s document in `dir`, from its primary key defaults.
-  defp fixed_path!(root, schema, dir) do
-    dir_field = Schema.dir_field(schema)
-    defaults = struct(schema)
-
-    fields =
-      for field <- schema.__schema__(:primary_key) do
-        value = if field == dir_field, do: dir, else: Map.fetch!(defaults, field)
-
-        if is_nil(value) do
-          raise ArgumentError,
-                "#{inspect(schema)} is not at a fixed path: #{field} has no default"
-        end
-
-        {field, value}
-      end
-
-    schema_meta = %{schema: schema, source: schema.__schema__(:source)}
-    path = codec!(schema).path(%{path: root}, schema_meta, fields)
-
-    case inside(root, path) do
-      {:ok, rel} -> rel
-      {:error, :unsafe_path} -> raise ArgumentError, "unsafe path: #{inspect(path)}"
-    end
-  end
-
-  # The root document of the repository `id`, next to this one.
-  defp read_linked(repo, schema, id) do
-    root = root(repo, id)
-
-    if File.dir?(root),
-      do: read(repo, schema, fixed_path!(root, schema, ""), prefix: id),
-      else: {:error, {:not_fetched, id}}
-  end
-
-  defp links(repo, prefix) do
-    with {:ok, modules} <- Gitmodules.read(root(repo, prefix)),
-         {:ok, links} <- Gitmodules.links(modules) do
-      {:ok, links}
-    else
-      {:error, reason} -> {:error, {Gitmodules.file_name(), reason}}
+      {:error, :unsafe_path} ->
+        raise ArgumentError, "unsafe path for #{inspect(parent_schema)}.#{name}"
     end
   end
 
@@ -379,215 +246,22 @@ defmodule GitStore do
     end
   end
 
-  @doc """
-  Links `parent` to `target` through `parent`'s relation `relation`, declared
-  with `layout: :submodule`, and `target` back to `parent` through the
-  inverse relation, if there is one (see `GitStore.Schema.inverse/2`).
-
-  Each side is a gitlink to the other's repository `HEAD`, with its
-  `.gitmodules` section and an empty directory: at the relation's path for a
-  `belongs_to`, at `<path>/<id>` for a `has_many`, `id` the other side's
-  prefix. A `belongs_to` already linked to another repository is unlinked
-  first, and so is the inverse side in that repository, if it has been
-  fetched.
-
-  Both structs must have a prefix, their repository, and `target`'s must have
-  a commit. Everything is written in one transaction: each repository gets a
-  commit, with `:message` if given.
-
-  Returns `{:error, {:not_fetched, id}}` if a repository is not in the root.
-  Raises `ArgumentError` on a relation that is not a `:submodule` one: a
-  `layout: :dir` document is linked by its directory field, through
-  `Repo.insert/2`.
-  """
-  @spec link(module(), Ecto.Schema.t(), atom(), Ecto.Schema.t(), keyword()) ::
-          :ok | {:error, {:not_fetched, String.t()}}
-  def link(repo, parent, relation, target, opts \\ []) do
-    %{schema: related} = related_relation = submodule_relation!(parent, relation)
-
-    unless is_struct(target, related),
-      do: raise(ArgumentError, "expected a #{inspect(related)}, got: #{inspect(target)}")
-
-    parent_id = prefix!(parent)
-    target_id = prefix!(target)
-    if parent_id == target_id, do: raise(ArgumentError, "cannot link #{parent_id} to itself")
-    back = back!(parent.__struct__, relation)
-
-    with :ok <- fetched(repo, [parent_id, target_id]) do
-      transaction(repo, opts, fn meta ->
-        link_side!(meta, parent_id, related_relation, back, target_id)
-
-        if back do
-          back_relation = Schema.relations(related)[back]
-          link_side!(meta, target_id, back_relation, relation, parent_id)
-        end
-      end)
-    end
-  end
-
-  @doc """
-  Removes the link of `parent`'s relation `relation`, declared with
-  `layout: :submodule`, and the inverse link, as `link/5` sets them.
-
-  For a `has_many` relation, `target` is the linked struct; for a
-  `belongs_to`, it is not needed. Unlinking what is not linked does nothing.
-  The inverse side is left alone if its repository has not been fetched.
-
-  Raises `ArgumentError` as `link/5` does, and on a `has_many` relation
-  without a `target`.
-  """
-  @spec unlink(module(), Ecto.Schema.t(), atom(), Ecto.Schema.t() | nil, keyword()) ::
-          :ok | {:error, {:not_fetched, String.t()}}
-  def unlink(repo, parent, relation, target \\ nil, opts \\ []) do
-    related_relation = submodule_relation!(parent, relation)
-    parent_id = prefix!(parent)
-    back = back!(parent.__struct__, relation)
-
-    target_id =
-      case {related_relation.cardinality, target} do
-        {:many, nil} -> raise ArgumentError, "unlink/5 of a has_many relation needs a target"
-        {_, nil} -> nil
-        {_, target} -> prefix!(target)
-      end
-
-    with :ok <- fetched(repo, [parent_id]) do
-      transaction(repo, opts, fn meta ->
-        target_id = target_id || current_link(meta, parent_id, related_relation.path)
-
-        if target_id do
-          unlink_side!(meta, parent_id, related_relation, target_id)
-
-          if back && fetched?(meta, target_id) do
-            back_relation = Schema.relations(related_relation.schema)[back]
-            unlink_side!(meta, target_id, back_relation, parent_id)
-          end
-        end
-      end)
-    end
-  end
-
-  # One side of a link: its gitlink, replacing a belongs_to's previous one and
-  # the inverse side of that.
-  defp link_side!(meta, owner_id, relation, back, other_id) do
-    if relation.cardinality == :one do
-      case current_link(meta, owner_id, relation.path) do
-        old when old in [nil, other_id] ->
-          :ok
-
-        old ->
-          if back && fetched?(meta, old) do
-            back_relation = Schema.relations(relation.schema)[back]
-            unlink_side!(meta, old, back_relation, owner_id)
-          end
-      end
-    end
-
-    path = link_path(relation, other_id)
-
-    # Already linked: the gitlink keeps the commit it recorded.
-    if current_link(meta, owner_id, path) != other_id do
-      Adapter.put_links!(
-        repository(meta, owner_id),
-        %{path => other_id},
-        "link #{path} to #{other_id}"
-      )
-    end
-
-    :ok
-  end
-
-  # A belongs_to side is only unlinked from the repository it links to.
-  defp unlink_side!(meta, owner_id, relation, other_id) do
-    path = link_path(relation, other_id)
-
-    if current_link(meta, owner_id, path) == other_id do
-      Adapter.put_links!(repository(meta, owner_id), %{path => nil}, "unlink #{path}")
-    end
-
-    :ok
-  end
-
-  defp link_path(%{cardinality: :one, path: path}, _id), do: path
-  defp link_path(%{cardinality: :many, path: path}, id), do: Path.join(path, id)
-
-  defp current_link(meta, id, path) do
-    with {:ok, modules} <- Gitmodules.read(repository(meta, id).path),
-         {:ok, links} <- Gitmodules.links(modules) do
-      Map.get(links, path)
-    else
-      {:error, reason} -> raise "cannot read the links of #{id}: #{inspect(reason)}"
-    end
-  end
-
-  defp submodule_relation!(%schema{}, relation) do
-    case relation!(schema, relation) do
-      %{layout: :submodule} = related ->
-        related
-
-      _ ->
-        raise ArgumentError,
-              "#{inspect(schema)}.#{relation} is not a :submodule relation: a layout: :dir " <>
-                "document is linked by its directory field"
-    end
-  end
-
-  defp back!(schema, relation) do
-    case Schema.inverse(schema, relation) do
-      {:ok, back} ->
-        back
-
-      {:error, reason} ->
-        raise ArgumentError, "#{inspect(schema)}.#{relation}: #{inspect(reason)}"
-    end
-  end
-
-  defp prefix!(struct) do
-    case prefix(struct) do
-      nil ->
-        raise ArgumentError, "#{inspect(struct.__struct__)} has no prefix: it is in no repository"
-
-      prefix ->
-        prefix
-    end
-  end
-
-  defp fetched(repo, ids) do
-    meta = adapter_meta(repo)
-
-    case Enum.find(ids, &(not fetched?(meta, &1))) do
-      nil -> :ok
-      id -> {:error, {:not_fetched, id}}
-    end
-  end
-
-  defp fetched?(meta, id), do: File.dir?(Path.join(repository(meta, id).path, ".git"))
-
-  defp repository(meta, id), do: Adapter.repository(meta, id)
-
   @doc false
   def adapter_meta(repo), do: Ecto.Adapter.lookup_meta(repo.get_dynamic_repo())
 
-  # The adapter's transaction, through the Repo: nested in the caller's, if
-  # any. Raises what `fun` raises, after the rollback.
-  defp transaction(repo, opts, fun) do
-    meta = adapter_meta(repo)
-    {:ok, _} = repo.transaction(fn -> fun.(meta) end, Keyword.take(opts, [:message]))
-    :ok
-  end
-
   @doc """
-  Loads the relations `preloads` of `structs` with `load/4`, and puts them in
-  their virtual fields, as `Repo.preload/3` does Ecto associations.
+  Loads the collections `preloads` of `structs` with `load/4`, and puts
+  them in their virtual fields, as `Repo.preload/3` does Ecto associations.
 
   `structs` is a struct, a list of structs, or `nil`. `preloads` is a
-  relation name, or a list of them, each possibly with the relations to
-  preload in turn: `[:logbook, ship: [owner: :ships]]`. A relation already
+  collection name, or a list of them, each possibly with the collections to
+  preload in turn: `[:crew, logbook: :comments]`. A collection already
   loaded is loaded again.
 
   `opts` are `load/4`'s, but `:prefix`: each struct is read in its own
-  repository. They apply to every relation, nested ones too.
+  repository. They apply to every collection, nested ones too.
 
-  Errors are `{:error, {relation, reason}}`, nested as the relations are.
+  Errors are `{:error, {name, reason}}`, nested as the collections are.
   """
   @spec preload(module(), Ecto.Schema.t() | [Ecto.Schema.t()] | nil, atom() | list(), [
           load_opt()
@@ -641,8 +315,8 @@ defmodule GitStore do
 
   @doc """
   Writes `struct` to the repository of its prefix, with
-  `GitStore.Schema.dump/1`, at the path its codec gives from its
-  primary key. Returns that path, relative to the repository.
+  `GitStore.Schema.dump/1`, at the path its codec gives from its source
+  and primary key. Returns that path, relative to the repository.
 
   The file is neither staged nor committed: `Repo.insert/2` and
   `Repo.update/2` do that.
@@ -650,7 +324,7 @@ defmodule GitStore do
   @spec write(module(), Ecto.Schema.t()) :: {:ok, Path.t()} | {:error, write_error()}
   def write(repo, %schema{} = struct) do
     root = root(repo, prefix(struct))
-    schema_meta = %{schema: schema, source: schema.__schema__(:source)}
+    schema_meta = %{schema: schema, source: Ecto.get_meta(struct, :source)}
     path = codec!(schema).path(%{path: root}, schema_meta, primary_key!(struct))
 
     with {:ok, rel} <- inside(root, path),
@@ -660,12 +334,10 @@ defmodule GitStore do
     end
   end
 
-  # A nil directory field falls back to the source.
-  defp primary_key!(%schema{} = struct) do
+  defp primary_key!(struct) do
     key = Ecto.primary_key!(struct)
-    dir_field = Schema.dir_field(schema)
 
-    if Enum.any?(key, fn {field, value} -> is_nil(value) and field != dir_field end),
+    if Enum.any?(key, fn {_field, value} -> is_nil(value) end),
       do: raise(Ecto.NoPrimaryKeyValueError, struct: struct),
       else: key
   end

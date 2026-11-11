@@ -12,68 +12,40 @@ defmodule GitStore.Schema do
   `schema/2` adds what its block declares:
 
     * `:body` - the field declared by `body/1`, or `nil`
-    * `:dir` - the directory field declared by `dir/1`, or by `belongs_to/3`
-      with `layout: :dir`, or `nil`
-    * `:relations` - the relations, by name: see `relations/1`
+    * `:collections` - the collections declared by `collection/2`, by name
 
-  `body_field/1`, `dir_field/1` and `relations/1` read them.
+  `body_field/1` and `collections/1` read them.
 
-  ## Relations
+  ## Location
 
-  In a `schema/2` block, `has_many/3` and `belongs_to/3` declare relations
-  stored in git, according to their `:layout` option:
+  A document is at `<source>/<primary key fields joined by _>.<ext>`,
+  relative to its repository's root. The source is the struct's
+  `__meta__.source`: the schema's, or the directory of the collection the
+  document is in (see `collection/2`).
 
-  | | `layout: :dir` | `layout: :submodule` |
-  |---|---|---|
-  | `has_many` | documents in the subdirectory `:path` of this one's, or in the directory `:path_key` gives | gitlinks at `<path>/<id>` |
-  | `belongs_to` | this document is in a `has_many` directory of the parent's | a gitlink at `:path` |
+  ## Collections
 
-  Options:
+  In a `schema/2` block, `collection(name, Schema)` declares a directory of
+  `Schema` documents belonging to this one:
 
-    * `:layout` - `:dir` or `:submodule`, required
-    * `:path` - the subdirectory or gitlink, defaults to the name; not for
-      `belongs_to` with `layout: :dir`
-    * `:path_key` - for `has_many` with `layout: :dir`, instead of `:path`:
-      the name of a public function of the schema, from the document's
-      primary key fields (a keyword list) to the relation's directory,
-      relative to the document's `dir_field/1` or source. The directory then
-      follows the primary key: `has_many(:comments, Comment, layout: :dir,
-      path_key: :comments_path)` with
-      `def comments_path(pk), do: "\#{pk[:path]}_comments"`. See
-      `relation_dir/2`
-    * `:inverse` - the relation on the other side, see `inverse/2`
-    * `:field` - for `belongs_to` with `layout: :dir`: the string field, part
-      of the primary key, holding the directory the document is in, defaults
-      to `:dir`. It replaces the source in the document's path, which it
-      defaults to, and is not stored in the document:
-      `GitStore.read/4` sets it from the document's location.
+    * for the root document of a repository (`schema "/"`), the directory
+      `<name>` at the root
+    * for any other, `<name>` in the directory named after the document's
+      file, without its extension: `logbook/1.md` keeps its `:comments` in
+      `logbook/1/comments`
 
-  Their arguments must be literals. A `:submodule` relation is only declared
-  by a schema at the root of its repository: `schema "/"`, with a
-  `@primary_key {:path, name}`.
+  `collection_dir/2` gives it. The collection's documents have that
+  directory as their source: `GitStore.build/3` makes one, `GitStore.load/4`
+  reads them, and `Repo.insert/2` writes one there. An update changing the
+  primary key of a document that is not a root moves its collections along.
 
-  ### Not Ecto associations
-
-  `schema/2` rewrites these calls into its own macros before Ecto's
-  `schema/2` sees the block, so Ecto's `has_many/3` and `belongs_to/3` are
-  never called, and are not available in a `schema/2` block. Ecto knows
-  nothing of these relations:
-
-    * `__schema__(:associations)` does not list them, and they define no
-      field holding the related structs; only `belongs_to/3` with
-      `layout: :dir` defines one, the directory field
-    * `Repo.preload/3` and `Ecto.assoc/2` do not load them, and need
-      `Ecto.Adapter.Queryable`, which the git adapter does not implement:
-      `GitStore.load/4` is the preload
-    * `Ecto.Changeset.cast_assoc/3` and `put_assoc/4` do not write them: a
-      `layout: :dir` document is written with its own `Repo.insert/2`, its
-      directory field set
-
-  `relations/1` lists them, and `inverse/2` pairs both sides of one.
+  It also defines the virtual field `name`, not loaded until
+  `GitStore.preload/4` loads it, as an Ecto association's. Ecto knows nothing
+  else of it: it is not in `__schema__(:associations)`, and
+  `Repo.preload/3`, `cast_assoc/3` and `put_assoc/4` do not handle it.
   """
   alias GitStore.Codec.Markdown
   alias GitStore.Adapter
-  alias GitStore.Gitmodules
 
   @api_version 1
 
@@ -89,25 +61,18 @@ defmodule GitStore.Schema do
       import Ecto.Schema, only: [embedded_schema: 1]
 
       import unquote(__MODULE__),
-        only: [schema: 2, body: 1, dir: 1]
-
-      # schema/2 rewrites has_many/belongs_to into remote calls.
-      require unquote(__MODULE__)
+        only: [schema: 2, body: 1, collection: 2]
 
       @schema_context %{
         git: true,
         codec: unquote(codec),
         api_version: unquote(@api_version),
         body: nil,
-        dir: nil,
-        relations: %{}
+        collections: %{}
       }
 
       # The source, once in a schema/2 block. See __in_schema__!/2.
       @__git_schema__ nil
-
-      # A :path_key function is only defined once the module is.
-      @after_compile unquote(__MODULE__)
     end
   end
 
@@ -120,17 +85,15 @@ defmodule GitStore.Schema do
       `value`, for a singleton document
     * anything else is left for Ecto
 
-  Ecto reads `@schema_context` before it runs the block, so the `body/1`,
-  `has_many/3` and `belongs_to/3` calls are read from the block itself, and
-  added to it. They must be written in the block, with
-  literal arguments, not produced by another macro.
+  Ecto reads `@schema_context` before it runs the block, so the `body/1` and
+  `collection/2` calls are read from the block itself, and added to it. They
+  must be written in the block, with literal arguments, not produced by
+  another macro.
   """
   defmacro schema(source, do: block) do
-    {block, declared} = __declared__(block, __CALLER__)
-    declared = Macro.escape(declared)
+    declared = block |> __declared__(__CALLER__) |> Macro.escape()
 
     quote do
-      unquote(__MODULE__).__check_root__!(__MODULE__, unquote(source), unquote(declared))
       unquote(__MODULE__).__primary_key__(__MODULE__)
       @schema_context Map.merge(@schema_context, unquote(declared))
       @__git_schema__ unquote(source)
@@ -141,187 +104,49 @@ defmodule GitStore.Schema do
     end
   end
 
-  # Reads the declarations of a schema/2 block, and rewrites has_many/3 and
-  # belongs_to/3 into this module's macros.
+  # Reads the declarations of a schema/2 block.
   @doc false
   def __declared__(block, caller) do
-    {block, declared} = walk(block, %{body: nil, dir: nil, relations: %{}}, caller)
-    check_paths!(declared.relations, caller)
-    {block, declared}
+    {_block, declared} =
+      Macro.prewalk(block, %{body: nil, collections: %{}}, &declaration(&1, &2, caller))
+
+    declared
   end
 
   # An inline embed is another schema: its block is not this one's.
-  defp walk({embed, _, args} = node, acc, _caller)
-       when embed in [:embeds_one, :embeds_many] and is_list(args) do
-    {node, acc}
+  defp declaration({embed, meta, [name, schema | _]}, acc, _caller)
+       when embed in [:embeds_one, :embeds_many] do
+    {{embed, meta, [name, schema]}, acc}
   end
 
-  defp walk({:body, _, [name]} = node, acc, caller) do
-    {node, put_once!(acc, :body, literal_atom!(name, "body/1"), caller)}
+  defp declaration({:body, _, [name]} = node, acc, caller) do
+    if acc.body, do: raise(ArgumentError, ":body declared twice in #{module(caller)}")
+    {node, %{acc | body: literal_atom!(name, "body/1")}}
   end
 
-  defp walk({:dir, _, [name]} = node, acc, caller) do
-    {node, put_once!(acc, :dir, literal_atom!(name, "dir/1"), caller)}
+  defp declaration({:collection, _, [name, schema]} = node, acc, caller) do
+    name = collection_name!(name)
+    schema = expand_module!(schema, caller)
+
+    if Map.has_key?(acc.collections, name),
+      do: raise(ArgumentError, "collection #{inspect(name)} declared twice in #{module(caller)}")
+
+    {node, put_in(acc.collections[name], schema)}
   end
 
-  defp walk({kind, meta, args}, acc, caller)
-       when kind in [:has_many, :belongs_to] and is_list(args) do
-    what = "#{kind}/3"
+  defp declaration(node, acc, _caller), do: {node, acc}
 
-    case args do
-      [name, schema | opts] ->
-        name = literal_atom!(name, what)
-        opts = literal_opts!(opts, what)
-        relation = declared_relation!(kind, opts, expand_module!(schema, caller, what), name)
-        acc = put_relation!(acc, name, relation, caller)
+  # A single directory name.
+  defp collection_name!(name) when is_atom(name) and name not in [nil, true, false] do
+    dir = Atom.to_string(name)
 
-        acc =
-          if kind == :belongs_to and relation.layout == :dir,
-            do: put_once!(acc, :dir, Keyword.get(opts, :field, :dir), caller),
-            else: acc
-
-        {{{:., meta, [__MODULE__, :"__#{kind}__"]}, meta, [name, schema, opts]}, acc}
-
-      _ ->
-        raise ArgumentError, "#{what} takes a name, a schema and options"
-    end
+    if dir != "" and Path.basename(dir) == dir and not String.starts_with?(dir, "."),
+      do: name,
+      else: raise(ArgumentError, "collection/2 needs a directory name, got: #{inspect(name)}")
   end
 
-  defp walk({form, meta, args}, acc, caller) when is_list(args) do
-    {form, acc} = walk(form, acc, caller)
-    {args, acc} = walk(args, acc, caller)
-    {{form, meta, args}, acc}
-  end
-
-  defp walk({left, right}, acc, caller) do
-    {left, acc} = walk(left, acc, caller)
-    {right, acc} = walk(right, acc, caller)
-    {{left, right}, acc}
-  end
-
-  defp walk(list, acc, caller) when is_list(list) do
-    Enum.map_reduce(list, acc, &walk(&1, &2, caller))
-  end
-
-  defp walk(node, acc, _caller), do: {node, acc}
-
-  @layouts [:dir, :submodule]
-
-  defp declared_relation!(kind, opts, schema, name) do
-    what = "#{kind}/3"
-    layout = Keyword.get(opts, :layout)
-
-    allowed =
-      case {kind, layout} do
-        {:belongs_to, :dir} -> [:field]
-        {:has_many, :dir} -> [:path, :path_key]
-        _ -> [:path]
-      end
-
-    case Keyword.keys(opts) -- [:layout, :inverse | allowed] do
-      [] -> :ok
-      keys -> raise ArgumentError, "#{what} #{inspect(name)} does not take #{inspect(keys)}"
-    end
-
-    if layout not in @layouts do
-      raise ArgumentError,
-            "#{what} #{inspect(name)} needs layout: :dir or :submodule, got: " <>
-              "#{inspect(layout)}. Ecto associations are not stored in git"
-    end
-
-    inverse = Keyword.get(opts, :inverse)
-    literal_atom!(inverse, "#{what} :inverse")
-
-    cond do
-      kind == :has_many and Keyword.has_key?(opts, :path_key) ->
-        if Keyword.has_key?(opts, :path),
-          do: raise(ArgumentError, "#{what} #{inspect(name)} takes :path or :path_key, not both")
-
-        path_key = path_key!(Keyword.fetch!(opts, :path_key), what, name)
-        relation(:many, layout, schema, nil, path_key, inverse)
-
-      kind == :has_many ->
-        path = path!(Keyword.get(opts, :path, to_string(name)))
-        relation(:many, layout, schema, path, nil, inverse)
-
-      true ->
-        literal_atom!(Keyword.get(opts, :field, :dir), "#{what} :field")
-        path = if layout == :dir, do: nil, else: path!(Keyword.get(opts, :path, to_string(name)))
-        relation(:one, layout, schema, path, nil, inverse)
-    end
-  end
-
-  defp relation(cardinality, layout, schema, path, path_key, inverse) do
-    %{
-      cardinality: cardinality,
-      layout: layout,
-      schema: schema,
-      path: path,
-      path_key: path_key,
-      inverse: inverse
-    }
-  end
-
-  defp path_key!(path_key, _what, _name)
-       when is_atom(path_key) and path_key not in [nil, true, false],
-       do: path_key
-
-  defp path_key!(other, what, name) do
-    raise ArgumentError,
-          "#{what} #{inspect(name)} :path_key needs a function name, got: #{inspect(other)}"
-  end
-
-  defp path!(path) do
-    if is_binary(path) and Gitmodules.path?(path),
-      do: path,
-      else: raise(ArgumentError, "invalid relation path: #{inspect(path)}")
-  end
-
-  defp put_relation!(acc, name, relation, caller) do
-    if Map.has_key?(acc.relations, name),
-      do: raise(ArgumentError, "relation #{inspect(name)} defined twice in #{module(caller)}")
-
-    put_in(acc.relations[name], relation)
-  end
-
-  # A path inside another one would mix two relations' files.
-  defp check_paths!(relations, caller) do
-    paths = for {name, %{path: path}} <- relations, path != nil, do: {name, Path.split(path)}
-
-    for {a, a_path} <- paths, {b, b_path} <- paths, a < b do
-      if List.starts_with?(a_path, b_path) or List.starts_with?(b_path, a_path) do
-        raise ArgumentError,
-              "relations #{inspect(a)} and #{inspect(b)} overlap in #{module(caller)}"
-      end
-    end
-
-    :ok
-  end
-
-  # Gitlinks are only at the root of a repository, written by its root
-  # document.
-  @doc false
-  def __check_root__!(module, source, %{relations: relations}) do
-    submodule? = Enum.any?(relations, fn {_name, %{layout: layout}} -> layout == :submodule end)
-
-    root? =
-      source == "/" and
-        match?({:path, name} when is_binary(name), Module.get_attribute(module, :primary_key))
-
-    if submodule? and not root? do
-      raise ArgumentError,
-            "#{inspect(module)} declares a :submodule relation: it must be the root of " <>
-              ~s|its repository, schema "/" with @primary_key {:path, name}|
-    end
-
-    :ok
-  end
-
-  defp put_once!(acc, key, value, caller) do
-    if Map.fetch!(acc, key),
-      do: raise(ArgumentError, ":#{key} declared twice in #{module(caller)}")
-
-    Map.put(acc, key, value)
+  defp collection_name!(other) do
+    raise ArgumentError, "collection/2 needs a literal atom, got: #{Macro.to_string(other)}"
   end
 
   defp literal_atom!(atom, _what) when is_atom(atom), do: atom
@@ -330,26 +155,13 @@ defmodule GitStore.Schema do
     raise ArgumentError, "#{what} needs a literal atom, got: #{Macro.to_string(other)}"
   end
 
-  defp literal_opts!([], _what), do: []
-
-  defp literal_opts!([opts], what) do
-    if Keyword.keyword?(opts) and Macro.quoted_literal?(opts),
-      do: opts,
-      else: raise(ArgumentError, "#{what} needs literal options, got: #{Macro.to_string(opts)}")
-  end
-
-  defp literal_opts!(args, what) do
-    raise ArgumentError,
-          "#{what} takes at most one options list, got: #{Enum.map_join(args, ", ", &Macro.to_string/1)}"
-  end
-
-  defp expand_module!(schema, caller, what) do
+  defp expand_module!(schema, caller) do
     case Macro.expand(schema, caller) do
       module when is_atom(module) and module not in [nil, true, false] ->
         module
 
       other ->
-        raise ArgumentError, "#{what} needs a schema module, got: #{Macro.to_string(other)}"
+        raise ArgumentError, "collection/2 needs a schema module, got: #{Macro.to_string(other)}"
     end
   end
 
@@ -390,69 +202,21 @@ defmodule GitStore.Schema do
   end
 
   @doc """
-  Declares the string field `name`, part of the primary key, holding the
-  directory the document is in, relative to the repository's root. It
-  replaces the source in the document's path, which it defaults to, and is
-  not stored in the document: `GitStore.read/4` sets it from the
-  document's location. See `dir_field/1`.
-
-  For a document whose parents are of several schemas (a person who is
-  crew of a voyage or of a ship, say): `belongs_to/3` with `layout: :dir` names one,
-  and declares the field itself. Once per schema, in a `schema/2` block.
+  Declares the collection `name` of `schema` documents, and its virtual
+  field: see [Collections](#module-collections). In a `schema/2` block only.
   """
-  defmacro dir(name) do
-    dir_definition(name, "dir/1")
-  end
-
-  # has_many/3 and belongs_to/3 calls in a schema/2 block become these.
-  @doc false
-  defmacro __has_many__(name, schema, _opts) do
-    relation_field(name, schema, :many, "has_many/3")
-  end
-
-  @doc false
-  defmacro __belongs_to__(name, schema, opts) do
-    if Keyword.fetch!(opts, :layout) == :dir,
-      do: dir_field(name, schema, Keyword.get(opts, :field, :dir), "belongs_to/3"),
-      else: relation_field(name, schema, :one, "belongs_to/3")
-  end
-
-  # The relation's virtual field, not loaded until GitStore.preload/4
-  # loads it, as an Ecto association's.
-  defp relation_field(name, schema, cardinality, what) do
-    quote bind_quoted: [
-            name: name,
-            related: schema,
-            cardinality: cardinality,
-            what: what,
-            schema: __MODULE__
-          ] do
+  defmacro collection(name, schema) do
+    quote bind_quoted: [name: name, related: schema, schema: __MODULE__] do
       _ = related
-      schema.__in_schema__!(__MODULE__, what)
+      schema.__in_schema__!(__MODULE__, "collection/2")
 
-      field(name, :any,
+      Ecto.Schema.field(name, :any,
         virtual: true,
         default: %Ecto.Association.NotLoaded{
           __field__: name,
           __owner__: __MODULE__,
-          __cardinality__: cardinality
+          __cardinality__: :many
         }
-      )
-    end
-  end
-
-  defp dir_field(name, parent, dir_field, what) do
-    quote do
-      unquote(relation_field(name, parent, :one, what))
-      unquote(dir_definition(dir_field, what))
-    end
-  end
-
-  defp dir_definition(dir_field, what) do
-    quote do
-      field(unquote(dir_field), :string,
-        primary_key: true,
-        default: unquote(__MODULE__).__in_schema__!(__MODULE__, unquote(what))
       )
     end
   end
@@ -501,213 +265,48 @@ defmodule GitStore.Schema do
   def body_field(schema), do: context_value(schema, :body, nil)
 
   @doc """
-  The field holding the directory of `schema`'s documents, declared by
-  `dir/1` or `belongs_to/3` with `layout: :dir`, `nil` if none.
+  The collections of `schema`, by name: their schema. A schema without a
+  context has none.
   """
-  @spec dir_field(module()) :: atom() | nil
-  def dir_field(schema), do: context_value(schema, :dir, nil)
-
-  @typedoc """
-  A relation: `:many` for `has_many/3`, `:one` for `belongs_to/3`. `path` is
-  `nil` for a `belongs_to` with `layout: :dir`, and for a `has_many` with a
-  `path_key`, the `:path_key` option, else `nil`. `inverse` is the `:inverse`
-  option, see `inverse/2`.
-  """
-  @type relation :: %{
-          cardinality: :many | :one,
-          layout: :dir | :submodule,
-          schema: module(),
-          path: Path.t() | nil,
-          path_key: atom() | nil,
-          inverse: atom() | nil
-        }
+  @spec collections(module()) :: %{atom() => module()}
+  def collections(schema), do: context_value(schema, :collections, %{})
 
   @doc """
-  The directory of `struct`'s `has_many` relation `name`, declared with
-  `layout: :dir`, relative to the repository's root:
+  The directory of `struct`'s collection `name`, relative to the
+  repository's root: see [Collections](#module-collections).
 
-    * with `:path` - that subdirectory of the directory of `struct`'s
-      document
-    * with `:path_key` - the schema's function of that name, given `struct`'s
-      primary key fields as a keyword list, gives the directory, relative to
-      `struct`'s `dir_field/1` or, without one, its source
-
-  `{:error, :unsafe_path}` if the directory is not a relative path, is empty,
-  or has a `..`. Raises `ArgumentError` on an unknown relation, or one that
-  is not a `has_many` with `layout: :dir`.
+  `{:error, :unsafe_path}` if the directory would leave the repository.
+  Raises `ArgumentError` on an unknown collection, or a struct without its
+  primary key.
   """
-  @spec relation_dir(Ecto.Schema.t(), atom()) :: {:ok, Path.t()} | {:error, :unsafe_path}
-  def relation_dir(%schema{} = struct, name) do
-    case relation!(schema, name) do
-      %{cardinality: :many, layout: :dir, path_key: nil, path: path} ->
-        safe_dir(Path.join(document_dir(struct), path))
+  @spec collection_dir(Ecto.Schema.t(), atom()) :: {:ok, Path.t()} | {:error, :unsafe_path}
+  def collection_dir(%schema{} = struct, name) do
+    unless Map.has_key?(collections(schema), name),
+      do: raise(ArgumentError, "#{inspect(schema)} has no collection #{inspect(name)}")
 
-      %{cardinality: :many, layout: :dir, path_key: path_key} ->
-        with {:ok, dir} <- safe_dir(apply(schema, path_key, [primary_key(struct)])) do
-          safe_dir(Path.join(base_dir(struct), dir))
-        end
-
-      _other ->
-        raise ArgumentError,
-              "#{inspect(schema)}.#{name} is not a has_many relation with layout: :dir"
+    case Ecto.get_meta(struct, :source) do
+      "/" -> safe_dir(Atom.to_string(name))
+      _source -> safe_dir(Path.join(Path.rootname(document_path!(struct)), Atom.to_string(name)))
     end
   end
 
-  # The directory of the struct's document, relative to the root.
-  defp document_dir(%schema{} = struct) do
-    schema_meta = %{schema: schema, source: schema.__schema__(:source)}
+  # The path of the struct's document, relative to the root.
+  defp document_path!(%schema{} = struct) do
+    pk = Ecto.primary_key(struct)
 
-    codec(schema).path(%{path: "/"}, schema_meta, primary_key(struct))
-    |> Path.relative_to("/")
-    |> Path.dirname()
-    |> case do
-      "." -> ""
-      dir -> dir
-    end
+    if Enum.any?(pk, fn {_field, value} -> is_nil(value) end),
+      do: raise(ArgumentError, "#{inspect(schema)} has no primary key: it has no collections")
+
+    schema_meta = %{schema: schema, source: Ecto.get_meta(struct, :source)}
+    codec(schema).path(%{path: "/"}, schema_meta, pk) |> Path.relative_to("/")
   end
 
-  # What the struct's primary key is relative to.
-  defp base_dir(%schema{} = struct) do
-    dir_field = dir_field(schema)
-
-    case (dir_field && Map.get(struct, dir_field)) || schema.__schema__(:source) do
-      "/" -> ""
-      dir -> dir
-    end
-  end
-
-  defp primary_key(%schema{} = struct) do
-    for field <- schema.__schema__(:primary_key), do: {field, Map.fetch!(struct, field)}
-  end
-
-  defp safe_dir(dir) when is_binary(dir) do
-    with :relative <- Path.type(dir),
-         false <- ".." in Path.split(dir),
+  defp safe_dir(dir) do
+    with false <- ".." in Path.split(dir),
          {:ok, dir} when dir not in ["", "."] <- Path.safe_relative(dir) do
       {:ok, dir}
     else
       _ -> {:error, :unsafe_path}
-    end
-  end
-
-  defp safe_dir(_dir), do: {:error, :unsafe_path}
-
-  # Checks that each :path_key names a function of the schema, which is only
-  # defined once the module is compiled.
-  @doc false
-  def __after_compile__(env, _bytecode) do
-    module = env.module
-
-    if function_exported?(module, :__schema__, 1) do
-      for {name, %{path_key: path_key}} <- relations(module), path_key != nil do
-        unless function_exported?(module, path_key, 1) do
-          raise ArgumentError,
-                "#{inspect(module)}.#{name}: :path_key #{inspect(path_key)} needs a public " <>
-                  "function #{path_key}/1, from the primary key to the directory"
-        end
-      end
-    end
-
-    :ok
-  end
-
-  @doc """
-  The relations of `schema`, by name. A schema without a context has none.
-  """
-  @spec relations(module()) :: %{atom() => relation()}
-  def relations(schema), do: context_value(schema, :relations, %{})
-
-  @doc """
-  The relation on the other side of `schema`'s relation `name`, `nil` if
-  there is none.
-
-  It is a relation of the related schema back to `schema`, with the same
-  layout and the other cardinality: the `:inverse` option names it, or it is
-  the only such relation. Errors:
-
-    * `{:invalid_inverse, inverse}` - the `:inverse` option names no such
-      relation
-    * `{:ambiguous_inverse, names}` - several relations could be the inverse:
-      the `:inverse` option must name one
-    * `{:not_a_schema, module}` - the related module is not an Ecto schema
-
-  Raises `ArgumentError` on an unknown relation.
-  """
-  @spec inverse(module(), atom()) ::
-          {:ok, atom() | nil}
-          | {:error,
-             {:invalid_inverse, atom()}
-             | {:ambiguous_inverse, [atom()]}
-             | {:not_a_schema, module()}}
-  def inverse(schema, name) do
-    relation = relation!(schema, name)
-
-    if Code.ensure_loaded?(relation.schema) and
-         function_exported?(relation.schema, :__schema__, 1),
-       do: inverse_of(schema, relation),
-       else: {:error, {:not_a_schema, relation.schema}}
-  end
-
-  defp inverse_of(schema, relation) do
-    candidates =
-      for {other, %{schema: ^schema} = back} <- relations(relation.schema),
-          back.layout == relation.layout and back.cardinality != relation.cardinality,
-          do: other
-
-    case {relation.inverse, Enum.sort(candidates)} do
-      {nil, []} ->
-        {:ok, nil}
-
-      {nil, [other]} ->
-        {:ok, other}
-
-      {nil, others} ->
-        {:error, {:ambiguous_inverse, others}}
-
-      {inverse, others} ->
-        if inverse in others, do: {:ok, inverse}, else: {:error, {:invalid_inverse, inverse}}
-    end
-  end
-
-  @doc """
-  Checks that each relation of `schema` with an inverse is that inverse's
-  inverse. It cannot be checked when a schema is compiled: two related
-  schemas refer to each other.
-
-  Returns the errors by relation name: those of `inverse/2`, or
-  `{:not_mutual, schema, inverse}` when the inverse's own inverse is another
-  relation, or none.
-  """
-  @spec check_inverses(module()) :: :ok | {:error, [{atom(), term()}]}
-  def check_inverses(schema) do
-    errors =
-      for {name, relation} <- Enum.sort(relations(schema)),
-          error = inverse_error(schema, name, relation),
-          do: {name, error}
-
-    if errors == [], do: :ok, else: {:error, errors}
-  end
-
-  defp inverse_error(schema, name, relation) do
-    case inverse(schema, name) do
-      {:ok, nil} ->
-        nil
-
-      {:ok, inverse} ->
-        case inverse(relation.schema, inverse) do
-          {:ok, ^name} -> nil
-          _ -> {:not_mutual, relation.schema, inverse}
-        end
-
-      {:error, reason} ->
-        reason
-    end
-  end
-
-  defp relation!(schema, name) do
-    case relations(schema) do
-      %{^name => relation} -> relation
-      _ -> raise ArgumentError, "#{inspect(schema)} has no relation #{inspect(name)}"
     end
   end
 
@@ -721,22 +320,17 @@ defmodule GitStore.Schema do
   end
 
   @doc """
-  The path of a document: `root`, then the directory in the schema's
-  `dir_field/1`, or its source if it has none or it is `nil`, then the
-  other primary key fields, joined by `_`, with the extension `ext`.
+  The path of a document: `root`, then `source`, then the primary key
+  fields, joined by `_`, with the extension `ext`.
   """
   @spec path(map(), map(), keyword(), String.t()) :: Path.t()
   def path(%{path: root}, %{schema: schema, source: source}, fields, ext) do
-    dir_field = dir_field(schema)
-    dir = (dir_field && Keyword.get(fields, dir_field)) || source
-
     filename =
       :primary_key
       |> schema.__schema__()
-      |> List.delete(dir_field)
       |> Enum.map_join("_", &Keyword.fetch!(fields, &1))
 
-    Path.join([root, dir, "#{filename}.#{ext}"])
+    Path.join([root, source, "#{filename}.#{ext}"])
   end
 
   @doc """
@@ -744,8 +338,7 @@ defmodule GitStore.Schema do
 
   Fields go through the git adapter's dumpers, as in `Repo.insert/2`, so both
   write the same document. The schema's `api_version` is added at the top
-  level. Embeds are dumped recursively, `nil` values are left out, and so is
-  the `dir_field/1`, which the document's location gives. The schema's
+  level. Embeds are dumped recursively, and `nil` values are left out. The schema's
   `body_field/1` is written as the document body; an embed has no
   body, so its own stays in the document. Raises `ArgumentError` if a dumper
   refuses a value or the codec cannot encode the document.
@@ -755,7 +348,6 @@ defmodule GitStore.Schema do
     {body, document} =
       :fields
       |> schema.__schema__()
-      |> List.delete(dir_field(schema))
       |> Map.new(fn field ->
         {to_string(schema.__schema__(:field_source, field)), dump_field!(struct, field)}
       end)
