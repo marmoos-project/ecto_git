@@ -4,17 +4,19 @@ defmodule GitStore.Schema do
 
   `timestamps()` are `:utc_datetime_usec` (`@timestamps_opts`).
 
-  Options, given to the git adapter through `@schema_context`:
+  Options:
 
     * `:codec` - the `GitStore.Codec` storing it, defaults to
       `GitStore.Codec.Markdown`
 
-  `schema/2` adds what its block declares:
+  The schema publishes how it is stored through `__git_schema__/1`, which
+  `git?/1`, `codec/1`, `api_version/1`, `body_field/1` and `collections/1`
+  read: its codec and api version, and what its `schema/2` block declares
+  with `body/1` and `collection/2`. The adapter only stores such schemas.
 
-    * `:body` - the field declared by `body/1`, or `nil`
-    * `:collections` - the collections declared by `collection/2`, by name
-
-  `body_field/1` and `collections/1` read them.
+  Ecto's `@schema_context` is not used: Ecto copies it into the struct's
+  `__meta__` before the `schema/2` block runs, so it cannot hold the
+  block's declarations.
 
   ## Location
 
@@ -63,16 +65,30 @@ defmodule GitStore.Schema do
       import unquote(__MODULE__),
         only: [schema: 2, body: 1, collection: 2]
 
-      @schema_context %{
-        git: true,
-        codec: unquote(codec),
-        api_version: unquote(@api_version),
-        body: nil,
-        collections: %{}
-      }
-
       # The source, once in a schema/2 block. See __in_schema__!/2.
       @__git_schema__ nil
+      @__git_body__ nil
+      @__git_codec__ unquote(codec)
+      @__git_version__ unquote(@api_version)
+      Module.register_attribute(__MODULE__, :__git_collections__, accumulate: true)
+
+      @before_compile unquote(__MODULE__)
+    end
+  end
+
+  # Only a schema/2 is stored: an embedded_schema has nowhere to be.
+  @doc false
+  defmacro __before_compile__(env) do
+    if Module.get_attribute(env.module, :__git_schema__), do: git_schema_functions()
+  end
+
+  defp git_schema_functions do
+    quote do
+      @doc false
+      def __git_schema__(:body), do: @__git_body__
+      def __git_schema__(:collections), do: Map.new(@__git_collections__)
+      def __git_schema__(:codec), do: @__git_codec__
+      def __git_schema__(:version), do: @__git_version__
     end
   end
 
@@ -85,17 +101,12 @@ defmodule GitStore.Schema do
       `value`, for a singleton document
     * anything else is left for Ecto
 
-  Ecto reads `@schema_context` before it runs the block, so the `body/1` and
-  `collection/2` calls are read from the block itself, and added to it. They
-  must be written in the block, with literal arguments, not produced by
-  another macro.
+  `body/1` and `collection/2` declarations are checked as they run, in the
+  block.
   """
   defmacro schema(source, do: block) do
-    declared = block |> __declared__(__CALLER__) |> Macro.escape()
-
     quote do
       unquote(__MODULE__).__primary_key__(__MODULE__)
-      @schema_context Map.merge(@schema_context, unquote(declared))
       @__git_schema__ unquote(source)
 
       Ecto.Schema.schema unquote(source) do
@@ -103,69 +114,6 @@ defmodule GitStore.Schema do
       end
     end
   end
-
-  # Reads the declarations of a schema/2 block.
-  @doc false
-  def __declared__(block, caller) do
-    {_block, declared} =
-      Macro.prewalk(block, %{body: nil, collections: %{}}, &declaration(&1, &2, caller))
-
-    declared
-  end
-
-  # An inline embed is another schema: its block is not this one's.
-  defp declaration({embed, meta, [name, schema | _]}, acc, _caller)
-       when embed in [:embeds_one, :embeds_many] do
-    {{embed, meta, [name, schema]}, acc}
-  end
-
-  defp declaration({:body, _, [name]} = node, acc, caller) do
-    if acc.body, do: raise(ArgumentError, ":body declared twice in #{module(caller)}")
-    {node, %{acc | body: literal_atom!(name, "body/1")}}
-  end
-
-  defp declaration({:collection, _, [name, schema]} = node, acc, caller) do
-    name = collection_name!(name)
-    schema = expand_module!(schema, caller)
-
-    if Map.has_key?(acc.collections, name),
-      do: raise(ArgumentError, "collection #{inspect(name)} declared twice in #{module(caller)}")
-
-    {node, put_in(acc.collections[name], schema)}
-  end
-
-  defp declaration(node, acc, _caller), do: {node, acc}
-
-  # A single directory name.
-  defp collection_name!(name) when is_atom(name) and name not in [nil, true, false] do
-    dir = Atom.to_string(name)
-
-    if dir != "" and Path.basename(dir) == dir and not String.starts_with?(dir, "."),
-      do: name,
-      else: raise(ArgumentError, "collection/2 needs a directory name, got: #{inspect(name)}")
-  end
-
-  defp collection_name!(other) do
-    raise ArgumentError, "collection/2 needs a literal atom, got: #{Macro.to_string(other)}"
-  end
-
-  defp literal_atom!(atom, _what) when is_atom(atom), do: atom
-
-  defp literal_atom!(other, what) do
-    raise ArgumentError, "#{what} needs a literal atom, got: #{Macro.to_string(other)}"
-  end
-
-  defp expand_module!(schema, caller) do
-    case Macro.expand(schema, caller) do
-      module when is_atom(module) and module not in [nil, true, false] ->
-        module
-
-      other ->
-        raise ArgumentError, "collection/2 needs a schema module, got: #{Macro.to_string(other)}"
-    end
-  end
-
-  defp module(caller), do: inspect(caller.module)
 
   @doc false
   def __primary_key__(module) do
@@ -196,8 +144,9 @@ defmodule GitStore.Schema do
   In an `embedded_schema`, it is only a string field.
   """
   defmacro body(name) do
-    quote do
-      field(unquote(name), :string)
+    quote bind_quoted: [name: name, schema: __MODULE__] do
+      schema.__body__!(__MODULE__, name)
+      Ecto.Schema.field(name, :string)
     end
   end
 
@@ -207,8 +156,7 @@ defmodule GitStore.Schema do
   """
   defmacro collection(name, schema) do
     quote bind_quoted: [name: name, related: schema, schema: __MODULE__] do
-      _ = related
-      schema.__in_schema__!(__MODULE__, "collection/2")
+      schema.__collection__!(__MODULE__, name, related)
 
       Ecto.Schema.field(name, :any,
         virtual: true,
@@ -221,8 +169,49 @@ defmodule GitStore.Schema do
     end
   end
 
-  # schema/2 reads the declarations in its block: elsewhere, they would be
-  # silently lost.
+  # Outside a schema/2 block, as in an embedded_schema, the body is a plain
+  # field.
+  @doc false
+  def __body__!(module, name) do
+    if Module.get_attribute(module, :__git_schema__) do
+      unless is_atom(name),
+        do: raise(ArgumentError, "body/1 needs an atom, got: #{inspect(name)}")
+
+      if Module.get_attribute(module, :__git_body__),
+        do: raise(ArgumentError, ":body declared twice in #{inspect(module)}")
+
+      Module.put_attribute(module, :__git_body__, name)
+    end
+
+    :ok
+  end
+
+  @doc false
+  def __collection__!(module, name, schema) do
+    __in_schema__!(module, "collection/2")
+    collections = Module.get_attribute(module, :__git_collections__)
+
+    unless directory_name?(name),
+      do: raise(ArgumentError, "collection/2 needs a directory name, got: #{inspect(name)}")
+
+    unless is_atom(schema) and schema not in [nil, true, false],
+      do: raise(ArgumentError, "collection/2 needs a schema module, got: #{inspect(schema)}")
+
+    if List.keymember?(collections, name, 0),
+      do: raise(ArgumentError, "collection #{inspect(name)} declared twice in #{inspect(module)}")
+
+    Module.put_attribute(module, :__git_collections__, {name, schema})
+  end
+
+  # A single directory name, as an atom.
+  defp directory_name?(name) when is_atom(name) and name not in [nil, true, false] do
+    dir = Atom.to_string(name)
+    dir != "" and Path.basename(dir) == dir and not String.starts_with?(dir, ".")
+  end
+
+  defp directory_name?(_name), do: false
+
+  # Elsewhere, a declaration would be silently lost.
   @doc false
   def __in_schema__!(module, what) do
     case Module.get_attribute(module, :__git_schema__) do
@@ -235,41 +224,45 @@ defmodule GitStore.Schema do
   end
 
   @doc """
-  The `@schema_context` of `schema`, `nil` if it has none.
+  Whether `schema` uses `GitStore.Schema` with a `schema/2` block, and so is
+  stored in git. An `embedded_schema` is not.
   """
-  @spec context(module()) :: map() | nil
-  def context(schema) do
-    case struct(schema) do
-      %{__meta__: %{context: context}} -> context
-      _embedded -> nil
-    end
+  @spec git?(module()) :: boolean()
+  def git?(schema) do
+    is_atom(schema) and Code.ensure_loaded?(schema) and
+      function_exported?(schema, :__git_schema__, 1)
   end
 
   @doc """
-  The codec of `schema`, `GitStore.Codec.Markdown` if it has no
-  context, as an embedded schema.
+  The codec of `schema`, `GitStore.Codec.Markdown` if it does not use
+  `GitStore.Schema`, as an embedded schema.
   """
   @spec codec(module()) :: module()
-  def codec(schema) do
-    case context(schema) do
-      %{codec: codec} -> codec
-      _ -> Markdown
-    end
-  end
+  def codec(schema), do: git_schema(schema, :codec, Markdown)
+
+  @doc """
+  The `api_version` written in, and required from, `schema`'s documents.
+  """
+  @spec api_version(module()) :: pos_integer()
+  def api_version(schema), do: git_schema(schema, :version, @api_version)
 
   @doc """
   The field holding the body of `schema`'s documents, declared by `body/1`,
   `nil` if none.
   """
   @spec body_field(module()) :: atom() | nil
-  def body_field(schema), do: context_value(schema, :body, nil)
+  def body_field(schema), do: git_schema(schema, :body, nil)
 
   @doc """
-  The collections of `schema`, by name: their schema. A schema without a
-  context has none.
+  The collections of `schema`, by name: their schema. A schema that does not
+  use `GitStore.Schema` has none.
   """
   @spec collections(module()) :: %{atom() => module()}
-  def collections(schema), do: context_value(schema, :collections, %{})
+  def collections(schema), do: git_schema(schema, :collections, %{})
+
+  defp git_schema(schema, key, default) do
+    if git?(schema), do: schema.__git_schema__(key), else: default
+  end
 
   @doc """
   The directory of `struct`'s collection `name`, relative to the
@@ -307,15 +300,6 @@ defmodule GitStore.Schema do
       {:ok, dir}
     else
       _ -> {:error, :unsafe_path}
-    end
-  end
-
-  defp api_version(schema), do: context_value(schema, :api_version, @api_version)
-
-  defp context_value(schema, key, default) do
-    case context(schema) do
-      %{^key => value} -> value
-      _ -> default
     end
   end
 

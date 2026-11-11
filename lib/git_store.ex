@@ -5,7 +5,7 @@ defmodule GitStore do
 
   This module reads and writes the files; `GitStore.Schema.load/2` and
   `GitStore.Schema.dump/1` turn them into structs and back, with the
-  schema's codec. A schema without a codec in its context raises
+  schema's codec. A schema that does not use `GitStore.Schema` raises
   `ArgumentError`.
 
   The repository is the one `GitStore.Adapter.repository/2`
@@ -343,10 +343,9 @@ defmodule GitStore do
   end
 
   defp codec!(schema) do
-    case Schema.context(schema) do
-      %{codec: codec} when codec != nil -> codec
-      _ -> raise ArgumentError, "#{inspect(schema)} has no codec"
-    end
+    if Schema.git?(schema),
+      do: Schema.codec(schema),
+      else: raise(ArgumentError, "#{inspect(schema)} has no codec")
   end
 
   defp root(repo, prefix) do

@@ -45,17 +45,22 @@ defmodule GitStore.SchemaTest do
     end
   end
 
-  describe "context/1" do
-    test "defaults to a git-stored markdown document" do
-      assert %{git: true, codec: Markdown, api_version: 1} = Schema.context(LogEntry)
+  describe "__git_schema__/1" do
+    test "defaults to a markdown document, at the current api version" do
+      assert Schema.git?(LogEntry)
+      assert LogEntry.__git_schema__(:codec) == Markdown
+      assert LogEntry.__git_schema__(:version) == 1
+      assert Schema.api_version(LogEntry) == 1
     end
 
     test "takes the options of use" do
-      assert %{git: true, codec: __MODULE__} = Schema.context(Custom)
+      assert Custom.__git_schema__(:codec) == __MODULE__
     end
 
-    test "an embedded schema has none" do
-      assert Schema.context(Typed.Item) == nil
+    test "an Ecto schema has none" do
+      refute Schema.git?(Typed.Item)
+      refute Schema.git?(nil)
+      assert Schema.api_version(Typed.Item) == 1
     end
   end
 
@@ -101,7 +106,7 @@ defmodule GitStore.SchemaTest do
   end
 
   describe "codec/1" do
-    test "is the context's, Markdown without one" do
+    test "is the schema's, Markdown for an Ecto schema" do
       assert Schema.codec(Custom) == __MODULE__
       assert Schema.codec(LogEntry) == Markdown
       assert Schema.codec(Typed.Item) == Markdown

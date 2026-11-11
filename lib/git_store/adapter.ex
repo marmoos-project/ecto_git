@@ -2,9 +2,9 @@ defmodule GitStore.Adapter do
   @moduledoc """
   Ecto adapter for a git-backed repository.
 
-  A schema using `GitStore.Schema` is stored here. Its `@schema_context`
-  gives the `GitStore.Codec` that
-  makes the path of a document from its primary key, and encodes and decodes it.
+  A schema using `GitStore.Schema` is stored here (`GitStore.Schema.git?/1`).
+  Its `GitStore.Codec` makes the path of a document from its primary key, and
+  encodes and decodes it.
 
   Each write outside of a transaction is a commit. `:message`, an option of
   the write or of `Repo.transaction/2`, gives its message.
@@ -242,7 +242,7 @@ defmodule GitStore.Adapter do
     meta = repository(meta, schema_meta.prefix)
 
     in_commit(meta, fn ->
-      codec = context!(schema_meta).codec
+      codec = codec!(schema_meta)
       rel = relative_path!(meta, schema_meta, filters)
 
       with {:ok, document, body} <- read_document(meta, codec, rel),
@@ -267,7 +267,7 @@ defmodule GitStore.Adapter do
     meta = repository(meta, schema_meta.prefix)
 
     in_commit(meta, fn ->
-      codec = context!(schema_meta).codec
+      codec = codec!(schema_meta)
       rel = relative_path!(meta, schema_meta, filters)
 
       with {:ok, document, _body} <- read_document(meta, codec, rel),
@@ -536,7 +536,7 @@ defmodule GitStore.Adapter do
   end
 
   defp put_new(meta, schema_meta, fields, on_conflict, opts) do
-    %{codec: codec, api_version: api_version} = context!(schema_meta)
+    codec = codec!(schema_meta)
     rel = relative_path!(meta, schema_meta, fields)
     action = conflict_action(on_conflict)
 
@@ -551,7 +551,7 @@ defmodule GitStore.Adapter do
         ensure_repository!(meta)
         touch(meta, rel, opts[:message] || "insert #{rel}")
         {body, document} = pop_body(schema_meta, stored(fields), nil)
-        document = Map.put(document, "api_version", api_version)
+        document = Map.put(document, "api_version", Schema.api_version(schema_meta.schema))
         write!(meta, rel, encode!(codec, rel, document, body))
 
         {:ok, fields}
@@ -570,17 +570,16 @@ defmodule GitStore.Adapter do
   # The name `unique_constraint(:id)` looks for, the same in any collection.
   defp unique(%{schema: schema}), do: [unique: "#{schema.__schema__(:source)}_id_index"]
 
-  defp context!(%{context: context, schema: schema}) do
-    # Ecto does not give insert_all the schema's context.
-    case context || (schema && Schema.context(schema)) do
-      %{git: true} = context -> context
-      _ -> raise ArgumentError, "#{inspect(schema)} is not stored in git"
-    end
+  # Only GitStore schemas are stored: not an Ecto schema, nor a bare source.
+  defp codec!(%{schema: schema}) do
+    if Schema.git?(schema),
+      do: Schema.codec(schema),
+      else: raise(ArgumentError, "#{inspect(schema)} is not stored in git")
   end
 
   # An id may hold directories, but stays under its source.
   defp relative_path!(meta, schema_meta, fields) do
-    path = context!(schema_meta).codec.path(meta, schema_meta, fields)
+    path = codec!(schema_meta).path(meta, schema_meta, fields)
     rel = Path.relative_to(path, meta.path)
 
     with false <- ".." in Path.split(path),
@@ -602,12 +601,12 @@ defmodule GitStore.Adapter do
   # The directories of the collections follow the primary key: those to move,
   # old and new, all checked before anything is written. A missing old
   # directory has nothing to move; a target holding files is a conflict.
-  defp collection_moves(meta, %{schema: schema, source: source} = schema_meta, fields, filters) do
+  defp collection_moves(meta, %{schema: schema, source: source}, fields, filters) do
     old = document(schema, source, filters)
     new = document(schema, source, Keyword.merge(filters, fields))
 
     moves =
-      for {name, _related} <- context!(schema_meta).collections,
+      for {name, _related} <- Schema.collections(schema),
           old != new,
           from = collection_dir!(old, name),
           to = collection_dir!(new, name),
@@ -691,7 +690,7 @@ defmodule GitStore.Adapter do
   end
 
   defp pop_body(schema_meta, document, default) do
-    Map.pop(document, to_string(context!(schema_meta).body), default)
+    Map.pop(document, to_string(Schema.body_field(schema_meta.schema)), default)
   end
 
   defp returned(fields, returning), do: Enum.map(returning, &{&1, fields[&1]})
@@ -720,7 +719,7 @@ defmodule GitStore.Adapter do
 
   # Filter values are dumped, stored ones were read back through the codec.
   # The primary key already found the file.
-  defp check_filters(%{schema: schema} = schema_meta, codec, document, filters) do
+  defp check_filters(%{schema: schema}, codec, document, filters) do
     expected = stored(Keyword.drop(filters, [:id | schema.__schema__(:primary_key)]))
 
     with {:ok, content} <- codec.encode(expected, nil),

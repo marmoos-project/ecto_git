@@ -98,7 +98,7 @@ defmodule GitStore.CollectionTest do
       assert Schema.collections(Trip) == %{notes: Note, crew: Person}
       assert Schema.collections(Note) == %{replies: Reply}
       assert Schema.collections(Reply) == %{}
-      assert %{collections: %{notes: Note}} = Schema.context(Trip)
+      assert Trip.__git_schema__(:collections) == %{notes: Note, crew: Person}
     end
 
     test "defines a virtual field, not loaded" do
@@ -120,12 +120,35 @@ defmodule GitStore.CollectionTest do
       end
     end
 
-    test "needs a literal directory name" do
-      for name <- [~s|"a"|, ~s|:"a/b"|, ~s|:".git"|, ":..", "name"] do
-        assert_raise ArgumentError, ~r/collection\/2 needs/, fn ->
-          compile(~s|schema "x" do\nname = :a\ncollection(#{name}, Foo)\nend|)
+    test "needs a directory name" do
+      for name <- [~s|"a"|, ~s|:"a/b"|, ~s|:".git"|, ":..", "nil"] do
+        assert_raise ArgumentError, ~r/collection\/2 needs a directory name/, fn ->
+          compile(~s|schema "x" do\ncollection(#{name}, Foo)\nend|)
         end
       end
+    end
+
+    test "needs a schema module" do
+      for schema <- [~s|"Foo"|, "nil", "1"] do
+        assert_raise ArgumentError, ~r/collection\/2 needs a schema module/, fn ->
+          compile(~s|schema "x" do\ncollection(:a, #{schema})\nend|)
+        end
+      end
+    end
+
+    test "takes computed arguments" do
+      [{module, _}] = compile(~s|schema "x" do\nname = :a\ncollection(name, Foo)\nend|)
+      assert Schema.collections(module) == %{a: Foo}
+    end
+
+    test "body/1 declared twice raises, and is a plain field elsewhere" do
+      assert_raise ArgumentError, ~r/:body declared twice/, fn ->
+        compile(~s|schema "x" do\nbody(:a)\nbody(:b)\nend|)
+      end
+
+      [{module, _}] = compile(~s|embedded_schema do\nbody(:a)\nend|)
+      assert Schema.body_field(module) == nil
+      assert :a in module.__schema__(:fields)
     end
 
     test "outside a schema/2 block raises" do
