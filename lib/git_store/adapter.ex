@@ -537,7 +537,6 @@ defmodule GitStore.Adapter do
 
   defp put_new(meta, schema_meta, fields, on_conflict, opts) do
     codec = codec!(schema_meta)
-    fields = generate(schema_meta, fields)
     rel = relative_path!(meta, schema_meta, fields)
     action = conflict_action(on_conflict)
 
@@ -556,35 +555,6 @@ defmodule GitStore.Adapter do
         write!(meta, rel, encode!(codec, rel, document, body))
 
         {:ok, fields}
-    end
-  end
-
-  # The primary key Ecto cannot generate: see GitStore.Schema.autogenerate/1.
-  defp generate(%{schema: schema}, fields) do
-    case Schema.autogenerate(schema) do
-      {field, truncate} ->
-        if Keyword.get(fields, field) == nil,
-          do: Keyword.put(fields, field, now(truncate)),
-          else: fields
-
-      nil ->
-        fields
-    end
-  end
-
-  @doc """
-  The current UTC time, truncated to `truncate`: `:second`, `:minute`,
-  `:hour` or `:day`. What a `:utc_datetime` primary key is generated as.
-  """
-  @spec now(:second | :minute | :hour | :day) :: DateTime.t()
-  def now(truncate) do
-    at = DateTime.utc_now() |> DateTime.truncate(:second)
-
-    case truncate do
-      :second -> at
-      :minute -> %{at | second: 0}
-      :hour -> %{at | minute: 0, second: 0}
-      :day -> %{at | hour: 0, minute: 0, second: 0}
     end
   end
 

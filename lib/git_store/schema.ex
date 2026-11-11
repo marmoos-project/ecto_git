@@ -21,18 +21,9 @@ defmodule GitStore.Schema do
       repository, at `<name>.<ext>` at its root, `name` being the source
       (`document "meta"` is `meta.md`). Ecto still needs a primary key: it is
       the hidden boolean field `:__singleton__`, never stored
-    * `{name, :utc_datetime, opts}` - a date and time key. With
-      `autogenerate: true`, the adapter sets it to the current time on
-      insert, unless given, truncated to the `:truncate` option: `:second`
-      (default), `:minute`, `:hour` or `:day`. Two documents generated within
-      the same truncated time conflict, as any two with the same key
     * anything else, unset too, is left to Ecto: the adapter generates
-      `:binary_id` keys (UUIDs), not `:id` ones
-
-  Ecto lets an adapter autogenerate `:id` and `:binary_id` keys only, so
-  `document/2` takes `:autogenerate` and `:truncate` off a `:utc_datetime`
-  key before Ecto sees it, and marks it `read_after_writes: true` instead:
-  Ecto then reads back the value the adapter generated.
+      `:binary_id` keys (UUIDs), not `:id` ones. For a key generated from
+      the creation time, see `GitStore.Timestamp`
 
   Any other document is at `<source>/<primary key fields joined by _>.<ext>`,
   relative to its repository's root. The source is the struct's
@@ -104,7 +95,6 @@ defmodule GitStore.Schema do
       @__git_schema__ nil
       @__git_singleton__ false
       @__git_body__ nil
-      @__git_autogenerate__ nil
       @__git_codec__ unquote(codec)
       @__git_version__ unquote(@api_version)
       Module.register_attribute(__MODULE__, :__git_collections__, accumulate: true)
@@ -136,7 +126,6 @@ defmodule GitStore.Schema do
       def __git_schema__(:codec), do: @__git_codec__
       def __git_schema__(:version), do: @__git_version__
       def __git_schema__(:singleton), do: @__git_singleton__
-      def __git_schema__(:autogenerate), do: @__git_autogenerate__
     end
   end
 
@@ -196,10 +185,6 @@ defmodule GitStore.Schema do
         Module.put_attribute(module, :primary_key, {@singleton, :boolean, default: true})
         Module.put_attribute(module, :__git_singleton__, true)
 
-      {name, :utc_datetime, opts} when is_list(opts) ->
-        opts = datetime_key!(module, name, opts)
-        Module.put_attribute(module, :primary_key, {name, :utc_datetime, opts})
-
       nil ->
         :ok
 
@@ -208,34 +193,6 @@ defmodule GitStore.Schema do
     end
 
     Module.put_attribute(module, :__git_schema__, source)
-  end
-
-  @truncates [:second, :minute, :hour, :day]
-
-  # The adapter generates it: Ecto must read it back, not generate it.
-  defp datetime_key!(module, name, opts) do
-    {autogenerate, opts} = Keyword.pop(opts, :autogenerate, false)
-    {truncate, opts} = Keyword.pop(opts, :truncate)
-
-    cond do
-      autogenerate not in [true, false] ->
-        raise ArgumentError,
-              "a :utc_datetime primary key takes autogenerate: true or false, in #{inspect(module)}"
-
-      truncate != nil and not autogenerate ->
-        raise ArgumentError, ":truncate needs autogenerate: true, in #{inspect(module)}"
-
-      autogenerate and (truncate || :second) not in @truncates ->
-        raise ArgumentError,
-              ":truncate must be one of #{inspect(@truncates)}, got: #{inspect(truncate)}"
-
-      autogenerate ->
-        Module.put_attribute(module, :__git_autogenerate__, {name, truncate || :second})
-        Keyword.put(opts, :read_after_writes, true)
-
-      true ->
-        opts
-    end
   end
 
   @doc false
@@ -380,13 +337,6 @@ defmodule GitStore.Schema do
   """
   @spec singleton?(module()) :: boolean()
   def singleton?(schema), do: git_schema(schema, :singleton, false)
-
-  @doc """
-  The primary key field the adapter generates, and its truncation:
-  `{field, truncate}`, or `nil`. See [Documents](#module-documents).
-  """
-  @spec autogenerate(module()) :: {atom(), :second | :minute | :hour | :day} | nil
-  def autogenerate(schema), do: git_schema(schema, :autogenerate, nil)
 
   @doc """
   The codec of `schema`, `GitStore.Codec.Markdown` if it does not use

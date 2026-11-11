@@ -42,7 +42,7 @@ defmodule GitStore.AdapterSchemaTest do
   defmodule Dated do
     use GitStore.Schema
 
-    @primary_key {:at, :utc_datetime, autogenerate: true}
+    @primary_key {:at, GitStore.Timestamp, autogenerate: true}
     document "dated" do
       field(:title, :string)
     end
@@ -51,7 +51,7 @@ defmodule GitStore.AdapterSchemaTest do
   defmodule Hourly do
     use GitStore.Schema
 
-    @primary_key {:at, :utc_datetime, autogenerate: true, truncate: :hour}
+    @primary_key {:at, GitStore.Timestamp, autogenerate: true, truncate: :hour}
     document "hourly" do
       field(:title, :string)
     end
@@ -479,7 +479,7 @@ defmodule GitStore.AdapterSchemaTest do
       assert {_, "Rounding the cape"} = document(dir, "logbook/#{entry.id}.md")
     end
 
-    test "generates a :utc_datetime key, truncated to the second", %{dir: dir} do
+    test "generates a Timestamp key, truncated to the second", %{dir: dir} do
       before = DateTime.utc_now() |> DateTime.truncate(:second)
       dated = Repo.insert!(%Dated{title: "Now"})
 
@@ -493,7 +493,7 @@ defmodule GitStore.AdapterSchemaTest do
       assert Repo.update!(change(dated, title: "Later")).at == dated.at
     end
 
-    test "truncates a :utc_datetime key to the :truncate option" do
+    test "truncates a Timestamp key to the :truncate option" do
       hourly = Repo.insert!(%Hourly{title: "Now"})
       assert %DateTime{minute: 0, second: 0} = hourly.at
 
@@ -506,17 +506,11 @@ defmodule GitStore.AdapterSchemaTest do
       assert changeset.errors[:at]
     end
 
-    test "keeps a :utc_datetime key given", %{dir: dir} do
+    test "keeps a Timestamp key given", %{dir: dir} do
       dated = Repo.insert!(%Dated{at: ~U[2026-11-11 10:30:00Z], title: "Then"})
 
       assert dated.at == ~U[2026-11-11 10:30:00Z]
       assert {%{"title" => "Then"}, _} = document(dir, "dated/20261111T103000Z.md")
-    end
-
-    test "now/1 truncates" do
-      assert %DateTime{microsecond: {0, 0}} = Adapter.now(:second)
-      assert %DateTime{second: 0} = Adapter.now(:minute)
-      assert %DateTime{hour: 0, minute: 0, second: 0} = Adapter.now(:day)
     end
 
     test "keeps an :id given" do
