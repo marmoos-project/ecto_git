@@ -1,7 +1,7 @@
 defmodule GitStore.Media do
   @moduledoc """
   Media files (images, audio, PDF...) of a document at the root of its
-  repository (`schema "/"`).
+  repository (`document "/"`).
 
   They are plain files under the directory the parent's `:medias_path` field
   names, relative to the repository's root: no document describes them, and

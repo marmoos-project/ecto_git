@@ -17,7 +17,7 @@ defmodule GitStore.AdapterPrefixTest do
     use GitStore.Schema
 
     @primary_key {:path, "meta"}
-    schema "/" do
+    document "/" do
       field(:title, :string)
       collection(:notes, GitStore.AdapterPrefixTest.Note)
     end
@@ -27,7 +27,7 @@ defmodule GitStore.AdapterPrefixTest do
     use GitStore.Schema
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "notes" do
+    document "notes" do
       field(:title, :string)
     end
   end

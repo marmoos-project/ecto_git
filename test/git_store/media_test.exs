@@ -11,7 +11,7 @@ defmodule GitStore.MediaTest do
     use GitStore.Schema
 
     @primary_key {:path, "meta"}
-    schema "/" do
+    document "/" do
       field(:name, :string)
       field(:medias_path, :string, default: "medias")
     end
@@ -21,7 +21,7 @@ defmodule GitStore.MediaTest do
     use GitStore.Schema
 
     @primary_key {:path, "meta"}
-    schema "/" do
+    document "/" do
       field(:name, :string)
     end
   end

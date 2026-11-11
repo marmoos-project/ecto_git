@@ -10,7 +10,7 @@ defmodule GitStore.SchemaTest do
     use GitStore.Schema
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "typed" do
+    document "typed" do
       field(:amount, :decimal)
       field(:data, :binary)
       field(:at, :utc_datetime)
@@ -31,7 +31,7 @@ defmodule GitStore.SchemaTest do
     use GitStore.Schema
 
     @primary_key {:path, "book"}
-    schema "/" do
+    document "/" do
       body(:description)
       embeds_many(:logbook, LogEntry)
     end
@@ -40,7 +40,7 @@ defmodule GitStore.SchemaTest do
   defmodule Custom do
     use GitStore.Schema, codec: GitStore.SchemaTest
 
-    schema "custom" do
+    document "custom" do
       body(:text)
     end
   end

@@ -12,7 +12,7 @@ defmodule GitStoreTest do
     use GitStore.Schema
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "notes" do
+    document "notes" do
       field(:title, :string)
       field(:at, :utc_datetime)
       body(:body)
@@ -23,7 +23,7 @@ defmodule GitStoreTest do
     use GitStore.Schema
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "notes" do
+    document "notes" do
       field(:title, :string)
     end
   end

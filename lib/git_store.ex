@@ -95,7 +95,7 @@ defmodule GitStore do
   extension, sorted by file name. Their source is that directory.
 
   `parent` is a struct, in its repository, or the schema of a repository's
-  root document (`schema "/"`). A missing directory is an empty collection.
+  root document (`document "/"`). A missing directory is an empty collection.
 
   Options:
 

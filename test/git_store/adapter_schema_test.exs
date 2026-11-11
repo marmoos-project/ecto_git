@@ -22,7 +22,7 @@ defmodule GitStore.AdapterSchemaTest do
     use GitStore.Schema
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "docs" do
+    document "docs" do
       field(:title, :string)
       field(:lock, :integer, default: 1)
 
@@ -35,7 +35,7 @@ defmodule GitStore.AdapterSchemaTest do
     use GitStore.Schema
 
     @primary_key {:id, :binary_id, autogenerate: true}
-    schema "generated" do
+    document "generated" do
       field(:title, :string)
     end
   end
@@ -72,7 +72,7 @@ defmodule GitStore.AdapterSchemaTest do
     use GitStore.Schema, codec: Terms
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "binaries" do
+    document "binaries" do
       field(:title, :string)
       field(:lock, :integer, default: 1)
       body(:text)

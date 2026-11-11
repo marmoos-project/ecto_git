@@ -6,7 +6,7 @@ defmodule GitStore.Test.Trip do
 
   @primary_key {:path, "meta"}
 
-  schema "/" do
+  document "/" do
     field(:name, :string)
     body(:description)
 
@@ -21,7 +21,7 @@ defmodule GitStore.Test.LogEntry do
   """
   use GitStore.Schema
 
-  schema "logbook" do
+  document "logbook" do
     body(:message)
     timestamps()
   end

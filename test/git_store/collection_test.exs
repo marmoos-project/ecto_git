@@ -16,7 +16,7 @@ defmodule GitStore.CollectionTest do
     alias GitStore.CollectionTest.{Note, Person}
 
     @primary_key {:path, "meta"}
-    schema "/" do
+    document "/" do
       field(:title, :string)
       collection(:notes, Note)
       collection(:crew, Person)
@@ -27,7 +27,7 @@ defmodule GitStore.CollectionTest do
     use GitStore.Schema
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "notes" do
+    document "notes" do
       field(:title, :string)
       collection(:replies, GitStore.CollectionTest.Reply)
     end
@@ -37,7 +37,7 @@ defmodule GitStore.CollectionTest do
     use GitStore.Schema
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "replies" do
+    document "replies" do
       body(:text)
     end
   end
@@ -47,7 +47,7 @@ defmodule GitStore.CollectionTest do
     use GitStore.Schema
 
     @primary_key {:id, :string, autogenerate: false}
-    schema "people" do
+    document "people" do
       field(:name, :string)
     end
   end
@@ -56,7 +56,7 @@ defmodule GitStore.CollectionTest do
     use GitStore.Schema
 
     @primary_key {:path, "meta"}
-    schema "/" do
+    document "/" do
       collection(:crew, Person)
     end
   end
@@ -116,14 +116,14 @@ defmodule GitStore.CollectionTest do
 
     test "declared twice raises" do
       assert_raise ArgumentError, ~r/collection :a declared twice/, fn ->
-        compile(~s|schema "x" do\ncollection(:a, Foo)\ncollection(:a, Bar)\nend|)
+        compile(~s|document "x" do\ncollection(:a, Foo)\ncollection(:a, Bar)\nend|)
       end
     end
 
     test "needs a directory name" do
       for name <- [~s|"a"|, ~s|:"a/b"|, ~s|:".git"|, ":..", "nil"] do
         assert_raise ArgumentError, ~r/collection\/2 needs a directory name/, fn ->
-          compile(~s|schema "x" do\ncollection(#{name}, Foo)\nend|)
+          compile(~s|document "x" do\ncollection(#{name}, Foo)\nend|)
         end
       end
     end
@@ -131,19 +131,19 @@ defmodule GitStore.CollectionTest do
     test "needs a schema module" do
       for schema <- [~s|"Foo"|, "nil", "1"] do
         assert_raise ArgumentError, ~r/collection\/2 needs a schema module/, fn ->
-          compile(~s|schema "x" do\ncollection(:a, #{schema})\nend|)
+          compile(~s|document "x" do\ncollection(:a, #{schema})\nend|)
         end
       end
     end
 
     test "takes computed arguments" do
-      [{module, _}] = compile(~s|schema "x" do\nname = :a\ncollection(name, Foo)\nend|)
+      [{module, _}] = compile(~s|document "x" do\nname = :a\ncollection(name, Foo)\nend|)
       assert Schema.collections(module) == %{a: Foo}
     end
 
     test "body/1 declared twice raises, and is a plain field elsewhere" do
       assert_raise ArgumentError, ~r/:body declared twice/, fn ->
-        compile(~s|schema "x" do\nbody(:a)\nbody(:b)\nend|)
+        compile(~s|document "x" do\nbody(:a)\nbody(:b)\nend|)
       end
 
       [{module, _}] = compile(~s|embedded_schema do\nbody(:a)\nend|)
@@ -151,14 +151,14 @@ defmodule GitStore.CollectionTest do
       assert :a in module.__schema__(:fields)
     end
 
-    test "outside a schema/2 block raises" do
-      assert_raise ArgumentError, ~r/must be called in a schema\/2 block/, fn ->
+    test "outside a document/2 block raises" do
+      assert_raise ArgumentError, ~r/must be called in a document\/2 block/, fn ->
         compile(~s|collection(:a, Foo)|)
       end
     end
 
     test "an inline embed's are its own" do
-      compile(~s|schema "x" do\nembeds_one(:e, E) do\nfield(:body, :string)\nend\nend|)
+      compile(~s|document "x" do\nembeds_one(:e, E) do\nfield(:body, :string)\nend\nend|)
     end
   end
 
