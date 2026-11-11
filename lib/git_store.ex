@@ -45,9 +45,9 @@ defmodule GitStore do
   The struct's prefix is the `:prefix` option, and its source the directory
   of `path` its primary key leaves: `notes/2026/03.md` of a document whose
   primary key is `"2026/03"` has the source `"notes"`, and is in the
-  collection there, if any. A document whose primary key does not give its
-  file name keeps its schema's source. Collections are not read: see
-  `load/4`.
+  collection there, if any. A singleton, or a document whose primary key
+  does not give its file name, keeps its schema's source. Collections are
+  not read: see `load/4`.
 
   Options:
 
@@ -70,7 +70,7 @@ defmodule GitStore do
   defp source_of(%schema{} = struct, rel) do
     fields = Ecto.primary_key(struct)
 
-    if Enum.any?(fields, fn {_field, value} -> is_nil(value) end) do
+    if Schema.singleton?(schema) or Enum.any?(fields, fn {_field, value} -> is_nil(value) end) do
       schema.__schema__(:source)
     else
       file = Path.relative_to(path_in(struct, "/", fields), "/")
@@ -89,13 +89,30 @@ defmodule GitStore do
   end
 
   @doc """
+  Reads the singleton document `name` of the repo `repo_layout`, declared
+  with `GitStore.Schema.document/2` in its `repo/2` block, from the
+  repository `:prefix` selects, with `read/4`.
+
+  Raises `ArgumentError` on an unknown document, or one whose schema is not
+  a singleton.
+  """
+  @spec get(module(), module(), atom(), [read_opt()]) ::
+          {:ok, Ecto.Schema.t()} | {:error, read_error()}
+  def get(repo, repo_layout, name, opts \\ []) do
+    schema = document!(repo_layout, name)
+    schema_meta = %{schema: schema, source: schema.__schema__(:source)}
+    read(repo, schema, codec!(schema).path(%{path: ""}, schema_meta, []), opts)
+  end
+
+  @doc """
   Reads the collection `name` of `parent`, declared with
   `GitStore.Schema.collection/2`, with `read/4`: the documents directly in
   its directory (`GitStore.Schema.collection_dir/2`) with the codec's
   extension, sorted by file name. Their source is that directory.
 
-  `parent` is a struct, in its repository, or the schema of a repository's
-  root document (`document "/"`). A missing directory is an empty collection.
+  `parent` is a document struct, in its repository, or a repo (see
+  `GitStore.Schema.repo/2`), in the repository `:prefix` selects. A missing
+  directory is an empty collection.
 
   Options:
 
@@ -109,16 +126,14 @@ defmodule GitStore do
       relative to the repository; when `true`, skips it. Either way, a
       warning is logged.
 
-  Raises `ArgumentError` on an unknown collection, an invalid option, or a
-  schema parent that is not a root.
+  Raises `ArgumentError` on an unknown collection, or an invalid option.
   """
   @spec load(module(), Ecto.Schema.t() | module(), atom(), [load_opt()]) ::
           {:ok, [Ecto.Schema.t()]}
           | {:error, File.posix() | :unsafe_path | {Path.t(), read_error()}}
   def load(repo, parent, name, opts \\ []) do
     opts = load_opts!(opts, parent)
-    parent = parent_struct!(parent)
-    schema = collection!(parent.__struct__, name)
+    schema = collection!(parent_module(parent), name)
     ext = "." <> codec!(schema).ext()
     root = root(repo, opts.prefix)
 
@@ -138,45 +153,59 @@ defmodule GitStore do
     end
   end
 
-  defp collection!(schema, name) do
-    case Schema.collections(schema) do
+  defp parent_module(module) when is_atom(module), do: module
+  defp parent_module(%module{}), do: module
+
+  defp collection!(module, name) do
+    case Schema.collections(module) do
       %{^name => related} -> related
-      _ -> raise ArgumentError, "#{inspect(schema)} has no collection #{inspect(name)}"
+      _ -> raise ArgumentError, "#{inspect(module)} has no collection #{inspect(name)}"
     end
   end
 
-  # A root schema stands for its document.
-  defp parent_struct!(schema) when is_atom(schema) do
-    if schema.__schema__(:source) != "/" do
-      raise ArgumentError,
-            "#{inspect(schema)} is not the root of a repository: loading a collection needs a struct"
+  defp document!(repo_layout, name) do
+    case Schema.documents(repo_layout) do
+      %{^name => schema} ->
+        unless Schema.singleton?(schema),
+          do: raise(ArgumentError, "#{inspect(schema)} is not a singleton document")
+
+        schema
+
+      _ ->
+        raise ArgumentError, "#{inspect(repo_layout)} has no document #{inspect(name)}"
     end
-
-    struct(schema)
   end
-
-  defp parent_struct!(struct), do: struct
 
   @doc """
-  A `schema` struct in `parent`'s collection `name`, with `attrs`: its
-  source is the collection's directory and its prefix `parent`'s, so that
-  `Repo.insert/2` writes it there.
+  A struct in `parent`'s collection `name`, with `attrs`: its source is the
+  collection's directory and its prefix `parent`'s, so that `Repo.insert/2`
+  writes it there.
 
-  Raises `ArgumentError` on an unknown collection, or a directory that
-  would leave the repository.
+  `parent` is a document struct, or a repo (see `GitStore.Schema.repo/2`),
+  which has no prefix: give one to `Repo.insert/2`. For a repo, `name` may
+  also be one of its singleton documents.
+
+  Raises `ArgumentError` on an unknown collection or document, or a
+  directory that would leave the repository.
   """
-  @spec build(Ecto.Schema.t(), atom(), map() | keyword()) :: Ecto.Schema.t()
-  def build(%parent_schema{} = parent, name, attrs \\ %{}) do
-    schema = collection!(parent_schema, name)
+  @spec build(Ecto.Schema.t() | module(), atom(), map() | keyword()) :: Ecto.Schema.t()
+  def build(parent, name, attrs \\ %{}) do
+    module = parent_module(parent)
 
-    case Schema.collection_dir(parent, name) do
-      {:ok, dir} ->
-        schema
-        |> struct!(attrs)
-        |> Ecto.put_meta(source: dir, prefix: prefix(parent))
+    if Map.has_key?(Schema.documents(module), name) do
+      module |> document!(name) |> struct!(attrs)
+    else
+      schema = collection!(module, name)
 
-      {:error, :unsafe_path} ->
-        raise ArgumentError, "unsafe path for #{inspect(parent_schema)}.#{name}"
+      case Schema.collection_dir(parent, name) do
+        {:ok, dir} ->
+          schema
+          |> struct!(attrs)
+          |> Ecto.put_meta(source: dir, prefix: prefix(parent))
+
+        {:error, :unsafe_path} ->
+          raise ArgumentError, "unsafe path for #{inspect(module)}.#{name}"
+      end
     end
   end
 

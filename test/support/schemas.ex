@@ -1,28 +1,39 @@
 defmodule GitStore.Test.Trip do
   @moduledoc """
-  A root document, `meta.md`, holding a logbook: a fixture for the tests.
+  The singleton document of a `GitStore.Test.Voyage` repository, `meta.md`:
+  a fixture for the tests.
   """
   use GitStore.Schema
 
-  @primary_key {:path, "meta"}
+  @primary_key :singleton
 
-  document "/" do
+  document "meta" do
     field(:name, :string)
     body(:description)
-
-    collection(:logbook, GitStore.Test.LogEntry)
   end
 end
 
 defmodule GitStore.Test.LogEntry do
   @moduledoc """
-  A document with a generated `:path`, a body and timestamps, in the
-  `logbook` collection of a `GitStore.Test.Trip`: a fixture for the tests.
+  A document with the default UUID `:id`, a body and timestamps, in the
+  `logbook` collection of a `GitStore.Test.Voyage`: a fixture for the tests.
   """
   use GitStore.Schema
 
   document "logbook" do
     body(:message)
     timestamps()
+  end
+end
+
+defmodule GitStore.Test.Voyage do
+  @moduledoc """
+  A repository: its `meta.md` and its logbook. A fixture for the tests.
+  """
+  use GitStore.Schema
+
+  repo "voyage" do
+    document(:meta, GitStore.Test.Trip)
+    collection(:logbook, GitStore.Test.LogEntry)
   end
 end

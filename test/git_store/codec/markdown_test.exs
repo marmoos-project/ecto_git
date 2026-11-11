@@ -7,7 +7,7 @@ defmodule GitStore.Codec.MarkdownTest do
   test "the path is the repository, the source and the path" do
     schema_meta = %{schema: LogEntry, source: "logbook"}
 
-    assert Markdown.path(%{path: "/repo"}, schema_meta, path: "1", title: "One") ==
+    assert Markdown.path(%{path: "/repo"}, schema_meta, id: "1", title: "One") ==
              "/repo/logbook/1.md"
   end
 

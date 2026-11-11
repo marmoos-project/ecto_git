@@ -10,8 +10,8 @@ defmodule GitStore.MediaTest do
   defmodule Boat do
     use GitStore.Schema
 
-    @primary_key {:path, "meta"}
-    document "/" do
+    @primary_key :singleton
+    document "meta" do
       field(:name, :string)
       field(:medias_path, :string, default: "medias")
     end
@@ -20,8 +20,8 @@ defmodule GitStore.MediaTest do
   defmodule Bare do
     use GitStore.Schema
 
-    @primary_key {:path, "meta"}
-    document "/" do
+    @primary_key :singleton
+    document "meta" do
       field(:name, :string)
     end
   end

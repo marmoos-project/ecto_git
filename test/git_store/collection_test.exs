@@ -13,11 +13,20 @@ defmodule GitStore.CollectionTest do
   defmodule Trip do
     use GitStore.Schema
 
+    @primary_key :singleton
+    document "meta" do
+      field(:title, :string)
+      collection(:photos, GitStore.CollectionTest.Person)
+    end
+  end
+
+  defmodule Voyage do
+    use GitStore.Schema
+
     alias GitStore.CollectionTest.{Note, Person}
 
-    @primary_key {:path, "meta"}
-    document "/" do
-      field(:title, :string)
+    repo "voyage" do
+      document(:meta, Trip)
       collection(:notes, Note)
       collection(:crew, Person)
     end
@@ -30,6 +39,7 @@ defmodule GitStore.CollectionTest do
     document "notes" do
       field(:title, :string)
       collection(:replies, GitStore.CollectionTest.Reply)
+      collection(:readers, GitStore.CollectionTest.Person)
     end
   end
 
@@ -39,10 +49,11 @@ defmodule GitStore.CollectionTest do
     @primary_key {:id, :string, autogenerate: false}
     document "replies" do
       body(:text)
+      collection(:likes, GitStore.CollectionTest.Person)
     end
   end
 
-  # In two parents' collections.
+  # In several parents' collections.
   defmodule Person do
     use GitStore.Schema
 
@@ -55,8 +66,7 @@ defmodule GitStore.CollectionTest do
   defmodule Boat do
     use GitStore.Schema
 
-    @primary_key {:path, "meta"}
-    document "/" do
+    repo "boat" do
       collection(:crew, Person)
     end
   end
@@ -95,27 +105,27 @@ defmodule GitStore.CollectionTest do
 
   describe "collection/2" do
     test "declares collections, by name" do
-      assert Schema.collections(Trip) == %{notes: Note, crew: Person}
-      assert Schema.collections(Note) == %{replies: Reply}
-      assert Schema.collections(Reply) == %{}
-      assert Trip.__git_schema__(:collections) == %{notes: Note, crew: Person}
+      assert Schema.collections(Voyage) == %{notes: Note, crew: Person}
+      assert Schema.collections(Note) == %{replies: Reply, readers: Person}
+      assert Schema.collections(Person) == %{}
+      assert Note.__git_schema__(:collections) == %{replies: Reply, readers: Person}
     end
 
     test "defines a virtual field, not loaded" do
-      assert %Ecto.Association.NotLoaded{__field__: :notes, __cardinality__: :many} =
-               %Trip{}.notes
+      assert %Ecto.Association.NotLoaded{__field__: :replies, __cardinality__: :many} =
+               %Note{}.replies
 
-      assert :notes in Trip.__schema__(:virtual_fields)
-      refute :notes in Trip.__schema__(:fields)
-      assert Trip.__schema__(:associations) == []
+      assert :replies in Note.__schema__(:virtual_fields)
+      refute :replies in Note.__schema__(:fields)
+      assert Note.__schema__(:associations) == []
     end
 
     test "is not in the document" do
-      refute Schema.dump(%Trip{title: "Out"}) =~ "notes"
+      refute Schema.dump(%Note{id: "a", title: "Out"}) =~ "replies"
     end
 
     test "declared twice raises" do
-      assert_raise ArgumentError, ~r/collection :a declared twice/, fn ->
+      assert_raise ArgumentError, ~r/:a declared twice/, fn ->
         compile(~s|document "x" do\ncollection(:a, Foo)\ncollection(:a, Bar)\nend|)
       end
     end
@@ -152,7 +162,7 @@ defmodule GitStore.CollectionTest do
     end
 
     test "outside a document/2 block raises" do
-      assert_raise ArgumentError, ~r/must be called in a document\/2 block/, fn ->
+      assert_raise ArgumentError, ~r/must be called in a document\/2 or repo\/2 block/, fn ->
         compile(~s|collection(:a, Foo)|)
       end
     end
@@ -163,11 +173,12 @@ defmodule GitStore.CollectionTest do
   end
 
   describe "collection_dir/2" do
-    test "of a root document, at the root" do
-      assert Schema.collection_dir(%Trip{}, :notes) == {:ok, "notes"}
+    test "of a repo, at the root" do
+      assert Schema.collection_dir(Voyage, :notes) == {:ok, "notes"}
     end
 
-    test "of another, named after its file" do
+    test "of a document, named after its file" do
+      assert Schema.collection_dir(%Trip{}, :photos) == {:ok, "meta/photos"}
       assert Schema.collection_dir(%Note{id: "a"}, :replies) == {:ok, "notes/a/replies"}
 
       note = Ecto.put_meta(%Note{id: "2026/a"}, source: "x/notes")
@@ -180,7 +191,7 @@ defmodule GitStore.CollectionTest do
 
     test "raises on an unknown collection or a missing primary key" do
       assert_raise ArgumentError, ~r/has no collection :nope/, fn ->
-        Schema.collection_dir(%Trip{}, :nope)
+        Schema.collection_dir(Voyage, :nope)
       end
 
       assert_raise ArgumentError, ~r/has no primary key/, fn ->
@@ -194,11 +205,11 @@ defmodule GitStore.CollectionTest do
 
     setup %{tmp_dir: dir} do
       start_supervised!({Repo, path: dir})
-      %{dir: dir, trip: Repo.insert!(%Trip{title: "Out"})}
+      %{dir: dir}
     end
 
-    test "build/3 puts the document in the collection", %{dir: dir, trip: trip} do
-      note = GitStore.build(trip, :notes, id: "a", title: "A")
+    test "build/3 puts the document in the collection", %{dir: dir} do
+      note = GitStore.build(Voyage, :notes, id: "a", title: "A")
       assert %Note{id: "a", title: "A"} = note
       assert Ecto.get_meta(note, :source) == "notes"
 
@@ -209,26 +220,36 @@ defmodule GitStore.CollectionTest do
       assert File.read!(Path.join(dir, "notes/a/replies/r.md")) =~ "Hi"
     end
 
-    test "build/3 keeps the parent's prefix, and raises on an unknown collection", %{trip: trip} do
-      trip = Ecto.put_meta(trip, prefix: "p")
-      assert Ecto.get_meta(GitStore.build(trip, :crew), :prefix) == "p"
+    test "build/3 keeps the parent's prefix, and raises on an unknown collection" do
+      note = Ecto.put_meta(%Note{id: "a"}, prefix: "p")
+      assert Ecto.get_meta(GitStore.build(note, :replies), :prefix) == "p"
+      assert Ecto.get_meta(GitStore.build(Voyage, :crew), :prefix) == nil
 
       assert_raise ArgumentError, ~r/has no collection :nope/, fn ->
-        GitStore.build(trip, :nope)
+        GitStore.build(note, :nope)
       end
     end
 
-    test "a schema's members are in several collections", %{dir: dir, trip: trip} do
-      boat = Repo.insert!(%Boat{}, prefix: "b")
-      Repo.insert!(GitStore.build(trip, :crew, id: "pat", name: "Pat"))
-      Repo.insert!(GitStore.build(boat, :crew, id: "pat", name: "Pat"))
+    test "a schema's members are in several collections", %{dir: dir} do
+      Repo.insert!(GitStore.build(Voyage, :crew, id: "pat", name: "Pat"))
+      Repo.insert!(GitStore.build(Boat, :crew, id: "pat", name: "Pat"), prefix: "b")
+      Repo.insert!(GitStore.build(%Note{id: "a"}, :readers, id: "pat", name: "Pat"))
 
       assert File.exists?(Path.join(dir, "crew/pat.md"))
       assert File.exists?(Path.join(dir, "b/crew/pat.md"))
+      assert File.exists?(Path.join(dir, "notes/a/readers/pat.md"))
     end
 
-    test "update and delete stay in the collection", %{dir: dir, trip: trip} do
-      note = Repo.insert!(GitStore.build(trip, :notes, id: "a", title: "A"))
+    test "a singleton's collections are named after its file", %{dir: dir} do
+      trip = Repo.insert!(GitStore.build(Voyage, :meta, title: "Out"))
+      Repo.insert!(GitStore.build(trip, :photos, id: "p", name: "Cape"))
+
+      assert File.exists?(Path.join(dir, "meta.md"))
+      assert File.exists?(Path.join(dir, "meta/photos/p.md"))
+    end
+
+    test "update and delete stay in the collection", %{dir: dir} do
+      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a", title: "A"))
       Repo.update!(change(note, title: "B"))
       assert GitStore.read(Repo, Note, "notes/a.md") |> elem(1) |> Map.get(:title) == "B"
 
@@ -236,8 +257,8 @@ defmodule GitStore.CollectionTest do
       refute File.exists?(Path.join(dir, "notes/a.md"))
     end
 
-    test "a unique constraint is named after the schema's source", %{trip: trip} do
-      note = GitStore.build(trip, :notes, id: "a")
+    test "a unique constraint is named after the schema's source" do
+      note = GitStore.build(Voyage, :notes, id: "a")
       Repo.insert!(note)
 
       assert {:error, changeset} =
@@ -253,8 +274,9 @@ defmodule GitStore.CollectionTest do
 
       assert {:ok, reply} = GitStore.read(Repo, Reply, "notes/a/replies/r.md")
       assert Ecto.get_meta(reply, :source) == "notes/a/replies"
+      write(dir, "meta.md", "---\napi_version: 1\n---\n")
       {:ok, trip} = GitStore.read(Repo, Trip, "meta.md")
-      assert Ecto.get_meta(trip, :source) == "/"
+      assert Ecto.get_meta(trip, :source) == "meta"
       {:ok, note} = GitStore.read(Repo, Note, "notes/2026/b.md")
       assert Ecto.get_meta(note, :source) == "notes"
       # Its primary key does not give its file name.
@@ -268,8 +290,8 @@ defmodule GitStore.CollectionTest do
       assert File.exists?(Path.join(dir, "notes/a/replies/r.md"))
     end
 
-    test "changing the primary key moves the collections, in one commit", %{dir: dir, trip: trip} do
-      note = Repo.insert!(GitStore.build(trip, :notes, id: "a", title: "A"))
+    test "changing the primary key moves the collections, in one commit", %{dir: dir} do
+      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a", title: "A"))
       Repo.insert!(GitStore.build(note, :replies, id: "r1", text: "One"))
       Repo.insert!(GitStore.build(note, :replies, id: "r2", text: "Two"))
 
@@ -286,8 +308,8 @@ defmodule GitStore.CollectionTest do
       assert {:ok, [_, _]} = GitStore.load(Repo, moved, :replies)
     end
 
-    test "a moved collection's target holding files is a conflict", %{dir: dir, trip: trip} do
-      note = Repo.insert!(GitStore.build(trip, :notes, id: "a"))
+    test "a moved collection's target holding files is a conflict", %{dir: dir} do
+      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a"))
       Repo.insert!(GitStore.build(note, :replies, id: "r", text: "One"))
       write(dir, "notes/b/replies/x.md", "taken")
 
@@ -302,8 +324,8 @@ defmodule GitStore.CollectionTest do
       assert File.exists?(Path.join(dir, "notes/a/replies/r.md"))
     end
 
-    test "a rollback puts the collections back", %{dir: dir, trip: trip} do
-      note = Repo.insert!(GitStore.build(trip, :notes, id: "a"))
+    test "a rollback puts the collections back", %{dir: dir} do
+      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a"))
       Repo.insert!(GitStore.build(note, :replies, id: "r", text: "One"))
 
       {:error, :undo} =
@@ -315,8 +337,8 @@ defmodule GitStore.CollectionTest do
       assert files(dir, "notes") == ["notes/a.md", "notes/a/replies/r.md"]
     end
 
-    test "delete does not cascade", %{dir: dir, trip: trip} do
-      note = Repo.insert!(GitStore.build(trip, :notes, id: "a"))
+    test "delete does not cascade", %{dir: dir} do
+      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a"))
       Repo.insert!(GitStore.build(note, :replies, id: "r", text: "One"))
       Repo.delete!(note)
 
@@ -336,8 +358,10 @@ defmodule GitStore.CollectionTest do
       %{dir: dir}
     end
 
-    test "reads a root schema's collection, sorted by file name" do
-      assert {:ok, [%Note{title: "One"} = one, _, _]} = result = GitStore.load(Repo, Trip, :notes)
+    test "reads a repo's collection, sorted by file name" do
+      assert {:ok, [%Note{title: "One"} = one, _, _]} =
+               result = GitStore.load(Repo, Voyage, :notes)
+
       assert titles(result) == ["One", "Two", "Three"]
       assert Ecto.get_meta(one, :source) == "notes"
     end
@@ -347,7 +371,6 @@ defmodule GitStore.CollectionTest do
 
       assert {:ok, [%Reply{text: "Hi\n"} = reply]} = GitStore.load(Repo, %Note{id: "a"}, :replies)
       assert Ecto.get_meta(reply, :source) == "notes/a/replies"
-      assert {:ok, [_, _, _]} = GitStore.load(Repo, %Trip{}, :notes)
     end
 
     test "only reads files with the codec's extension", %{dir: dir} do
@@ -355,24 +378,24 @@ defmodule GitStore.CollectionTest do
       File.mkdir_p!(Path.join(dir, "notes/sub.md"))
       note(dir, "notes/sub/4.md", "Four")
 
-      assert {:ok, [_, _, _]} = GitStore.load(Repo, Trip, :notes)
+      assert {:ok, [_, _, _]} = GitStore.load(Repo, Voyage, :notes)
     end
 
     test "a missing directory is an empty collection" do
-      assert {:ok, []} = GitStore.load(Repo, Trip, :crew)
+      assert {:ok, []} = GitStore.load(Repo, Voyage, :crew)
       assert {:ok, []} = GitStore.load(Repo, %Note{id: "a"}, :replies)
     end
 
     test ":order, :offset and :limit" do
-      assert titles(GitStore.load(Repo, Trip, :notes, order: :desc)) == ["Three", "Two", "One"]
-      assert titles(GitStore.load(Repo, Trip, :notes, offset: 1)) == ["Two", "Three"]
-      assert titles(GitStore.load(Repo, Trip, :notes, limit: 2)) == ["One", "Two"]
+      assert titles(GitStore.load(Repo, Voyage, :notes, order: :desc)) == ["Three", "Two", "One"]
+      assert titles(GitStore.load(Repo, Voyage, :notes, offset: 1)) == ["Two", "Three"]
+      assert titles(GitStore.load(Repo, Voyage, :notes, limit: 2)) == ["One", "Two"]
 
-      assert titles(GitStore.load(Repo, Trip, :notes, order: :desc, offset: 1, limit: 1)) ==
+      assert titles(GitStore.load(Repo, Voyage, :notes, order: :desc, offset: 1, limit: 1)) ==
                ["Two"]
 
-      assert titles(GitStore.load(Repo, Trip, :notes, offset: 5)) == []
-      assert titles(GitStore.load(Repo, Trip, :notes, limit: 0)) == []
+      assert titles(GitStore.load(Repo, Voyage, :notes, offset: 5)) == []
+      assert titles(GitStore.load(Repo, Voyage, :notes, limit: 0)) == []
     end
 
     test "stops at a file that cannot be read, and warns", %{dir: dir} do
@@ -381,7 +404,7 @@ defmodule GitStore.CollectionTest do
       log =
         capture_log(fn ->
           assert {:error, {"notes/2.md", {:unsupported_api_version, 0}}} =
-                   GitStore.load(Repo, Trip, :notes)
+                   GitStore.load(Repo, Voyage, :notes)
         end)
 
       assert log =~ "cannot load notes/2.md"
@@ -392,26 +415,26 @@ defmodule GitStore.CollectionTest do
 
       log =
         capture_log(fn ->
-          assert titles(GitStore.load(Repo, Trip, :notes, ignore_errors: true)) ==
+          assert titles(GitStore.load(Repo, Voyage, :notes, ignore_errors: true)) ==
                    ["One", "Three"]
         end)
 
       assert log =~ "cannot load notes/2.md"
     end
 
-    test "an unknown collection, or a schema that is not a root, raises" do
+    test "an unknown collection, or a document schema, raises" do
       assert_raise ArgumentError, ~r/has no collection :nope/, fn ->
-        GitStore.load(Repo, Trip, :nope)
+        GitStore.load(Repo, Voyage, :nope)
       end
 
-      assert_raise ArgumentError, ~r/not the root of a repository/, fn ->
+      assert_raise ArgumentError, ~r/is not a repo: its collections need a struct/, fn ->
         GitStore.load(Repo, Note, :replies)
       end
     end
 
     test "invalid options raise" do
       for opts <- [[order: :up], [offset: -1], [limit: :all], [ignore_errors: :yes], [unknown: 1]] do
-        assert_raise ArgumentError, fn -> GitStore.load(Repo, Trip, :notes, opts) end
+        assert_raise ArgumentError, fn -> GitStore.load(Repo, Voyage, :notes, opts) end
       end
     end
   end
@@ -421,55 +444,56 @@ defmodule GitStore.CollectionTest do
 
     setup %{tmp_dir: dir} do
       start_supervised!({Repo, path: dir})
-      trip = Repo.insert!(%Trip{title: "Out"})
-      note = Repo.insert!(GitStore.build(trip, :notes, id: "a", title: "A"))
-      Repo.insert!(GitStore.build(note, :replies, id: "r", text: "Hi"))
-      Repo.insert!(GitStore.build(trip, :crew, id: "pat", name: "Pat"))
-      %{trip: trip}
+      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a", title: "A"))
+      reply = Repo.insert!(GitStore.build(note, :replies, id: "r", text: "Hi"))
+      Repo.insert!(GitStore.build(reply, :likes, id: "sam", name: "Sam"))
+      Repo.insert!(GitStore.build(note, :readers, id: "pat", name: "Pat"))
+      %{note: note}
     end
 
-    test "puts collections in their virtual fields, nested", %{trip: trip} do
-      assert {:ok, %Trip{} = trip} = GitStore.preload(Repo, trip, [:crew, notes: :replies])
+    test "puts collections in their virtual fields, nested", %{note: note} do
+      assert {:ok, %Note{} = note} = GitStore.preload(Repo, note, [:readers, replies: :likes])
 
-      assert [%Person{name: "Pat"}] = trip.crew
-      assert [%Note{title: "A", replies: [%Reply{text: "Hi"}]}] = trip.notes
+      assert [%Person{name: "Pat"}] = note.readers
+      assert [%Reply{text: "Hi", likes: [%Person{name: "Sam"}]}] = note.replies
     end
 
-    test "a list, nil, and a single collection", %{trip: trip} do
-      assert {:ok, [%Trip{crew: [_]}, %Trip{crew: [_]}]} =
-               GitStore.preload(Repo, [trip, trip], :crew)
+    test "a list, nil, and a single collection", %{note: note} do
+      assert {:ok, [%Note{readers: [_]}, %Note{readers: [_]}]} =
+               GitStore.preload(Repo, [note, note], :readers)
 
-      assert {:ok, nil} = GitStore.preload(Repo, nil, :crew)
-      assert {:ok, []} = GitStore.preload(Repo, [], :crew)
+      assert {:ok, nil} = GitStore.preload(Repo, nil, :readers)
+      assert {:ok, []} = GitStore.preload(Repo, [], :readers)
     end
 
-    test "passes options to every load", %{trip: trip} do
-      Repo.insert!(GitStore.build(trip, :crew, id: "sam", name: "Sam"))
+    test "passes options to every load", %{note: note} do
+      Repo.insert!(GitStore.build(note, :readers, id: "sam", name: "Sam"))
 
-      assert {:ok, %Trip{crew: [%Person{name: "Sam"}]}} =
-               GitStore.preload(Repo, trip, :crew, order: :desc, limit: 1)
+      assert {:ok, %Note{readers: [%Person{name: "Sam"}]}} =
+               GitStore.preload(Repo, note, :readers, order: :desc, limit: 1)
     end
 
-    test "errors name the collections", %{trip: trip, tmp_dir: dir} do
-      File.write!(Path.join(dir, "notes/a/replies/bad.md"), "no front matter")
+    test "errors name the collections", %{note: note, tmp_dir: dir} do
+      File.write!(Path.join(dir, "notes/a/replies/r/likes/bad.md"), "no front matter")
 
       capture_log(fn ->
-        assert {:error, {:notes, {:replies, {"notes/a/replies/bad.md", :invalid_front_matter}}}} =
-                 GitStore.preload(Repo, trip, notes: :replies)
+        assert {:error,
+                {:replies, {:likes, {"notes/a/replies/r/likes/bad.md", :invalid_front_matter}}}} =
+                 GitStore.preload(Repo, note, replies: :likes)
       end)
     end
 
-    test "invalid preloads and :prefix raise", %{trip: trip} do
+    test "invalid preloads and :prefix raise", %{note: note} do
       assert_raise ArgumentError, ~r/no :prefix/, fn ->
-        GitStore.preload(Repo, trip, :crew, prefix: "t")
+        GitStore.preload(Repo, note, :readers, prefix: "t")
       end
 
       assert_raise ArgumentError, ~r/invalid preload/, fn ->
-        GitStore.preload(Repo, trip, "crew")
+        GitStore.preload(Repo, note, "readers")
       end
 
       assert_raise ArgumentError, ~r/has no collection :nope/, fn ->
-        GitStore.preload(Repo, trip, :nope)
+        GitStore.preload(Repo, note, :nope)
       end
     end
   end

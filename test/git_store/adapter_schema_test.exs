@@ -169,7 +169,7 @@ defmodule GitStore.AdapterSchemaTest do
     end
 
     test "generates the dates, stored in the front matter", %{dir: dir} do
-      entry = Repo.insert!(%LogEntry{path: "1", message: "Rounding the cape"})
+      entry = Repo.insert!(%LogEntry{id: "1", message: "Rounding the cape"})
 
       assert entry.inserted_at
 
@@ -281,11 +281,11 @@ defmodule GitStore.AdapterSchemaTest do
 
     test "stores updated_at, and keeps inserted_at", %{dir: dir} do
       inserted_at = ~U[2026-01-01 10:00:00.000000Z]
-      entry = Repo.insert!(%LogEntry{path: "1", message: "One", inserted_at: inserted_at})
+      entry = Repo.insert!(%LogEntry{id: "1", message: "One", inserted_at: inserted_at})
 
       updated = Repo.update!(change(entry, message: "Two"))
 
-      assert updated.path == "1"
+      assert updated.id == "1"
 
       {matter, "Two"} = document(dir, "logbook/1.md")
       assert DateTime.from_iso8601(matter["inserted_at"]) == {:ok, inserted_at, 0}
@@ -446,33 +446,33 @@ defmodule GitStore.AdapterSchemaTest do
       assert_raise ArgumentError, ~r/no :id sequence/, fn -> Adapter.autogenerate(:id) end
     end
 
-    test "fills in a default :path primary key", %{dir: dir} do
+    test "fills in the default UUID :id", %{dir: dir} do
       entry = Repo.insert!(%LogEntry{message: "Rounding the cape"})
 
-      assert is_binary(entry.path)
-      assert {_, "Rounding the cape"} = document(dir, "logbook/#{entry.path}.md")
+      assert {:ok, _} = Ecto.UUID.cast(entry.id)
+      assert {_, "Rounding the cape"} = document(dir, "logbook/#{entry.id}.md")
     end
 
-    test "keeps a :path given" do
-      assert %LogEntry{path: "1"} = Repo.insert!(%LogEntry{path: "1", message: "One"})
+    test "keeps an :id given" do
+      assert %LogEntry{id: "1"} = Repo.insert!(%LogEntry{id: "1", message: "One"})
     end
   end
 
   describe "GitStore.read" do
     test "gets the path and the dates from the front matter" do
-      inserted = Repo.insert!(%LogEntry{path: "1", message: "One"})
+      inserted = Repo.insert!(%LogEntry{id: "1", message: "One"})
       updated = Repo.update!(change(inserted, message: "Two"))
 
       assert {:ok, %LogEntry{} = entry} = GitStore.read(Repo, LogEntry, "logbook/1.md")
 
-      assert entry.path == "1"
+      assert entry.id == "1"
       assert entry.message == "Two"
       assert entry.inserted_at == inserted.inserted_at
       assert entry.updated_at == updated.updated_at
     end
 
     test "what is read can be updated", %{dir: dir} do
-      Repo.insert!(%LogEntry{path: "1", message: "One"})
+      Repo.insert!(%LogEntry{id: "1", message: "One"})
 
       {:ok, read} = GitStore.read(Repo, LogEntry, "logbook/1.md")
       Repo.update!(change(read, message: "Two"))

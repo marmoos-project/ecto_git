@@ -16,9 +16,17 @@ defmodule GitStore.AdapterPrefixTest do
   defmodule Trip do
     use GitStore.Schema
 
-    @primary_key {:path, "meta"}
-    document "/" do
+    @primary_key :singleton
+    document "meta" do
       field(:title, :string)
+    end
+  end
+
+  defmodule Voyage do
+    use GitStore.Schema
+
+    repo "voyage" do
+      document(:meta, Trip)
       collection(:notes, GitStore.AdapterPrefixTest.Note)
     end
   end
@@ -185,12 +193,16 @@ defmodule GitStore.AdapterPrefixTest do
       assert {:error, :enoent} = GitStore.read(Repo, Trip, "meta.md", prefix: "b")
     end
 
-    test "load/4 reads from the parent's repository" do
-      {:ok, trip} = GitStore.read(Repo, Trip, "meta.md", prefix: "a")
+    test "get/4 reads a repo's document from the prefix's repository" do
+      assert {:ok, %Trip{title: "Trip"} = trip} = GitStore.get(Repo, Voyage, :meta, prefix: "a")
+      assert Ecto.get_meta(trip, :prefix) == "a"
+      assert {:error, :enoent} = GitStore.get(Repo, Voyage, :meta, prefix: "b")
+    end
 
-      assert {:ok, [%Note{id: "n1"} = n1]} = GitStore.load(Repo, trip, :notes)
+    test "load/4 reads a repo's collection from the prefix's repository" do
+      assert {:ok, [%Note{id: "n1"} = n1]} = GitStore.load(Repo, Voyage, :notes, prefix: "a")
       assert Ecto.get_meta(n1, :prefix) == "a"
-      assert {:ok, [%Note{id: "n2"}]} = GitStore.load(Repo, Trip, :notes, prefix: "b")
+      assert {:ok, [%Note{id: "n2"}]} = GitStore.load(Repo, Voyage, :notes, prefix: "b")
     end
 
     test "write/2 writes to the struct's repository", %{root: root} do

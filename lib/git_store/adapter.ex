@@ -685,8 +685,11 @@ defmodule GitStore.Adapter do
 
   defp absolute(meta, rel), do: Path.join(meta.path, rel)
 
+  # A singleton's primary key is its location, not part of it.
   defp stored(fields) do
-    Map.new(fields, fn {field, value} -> {to_string(field), value} end)
+    fields
+    |> Keyword.delete(Schema.singleton_key())
+    |> Map.new(fn {field, value} -> {to_string(field), value} end)
   end
 
   defp pop_body(schema_meta, document, default) do
