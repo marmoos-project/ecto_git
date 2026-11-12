@@ -50,6 +50,7 @@ defmodule GitStore.GitRepo do
   egit cannot write merge commits, so when both have new commits, the
   working tree is left as it was, and the result is `{:error, :diverged}`.
   """
+  import GitStore.Utils
 
   alias GitStore.Adapter
   alias GitStore.GitRepo.Worker
@@ -192,7 +193,7 @@ defmodule GitStore.GitRepo do
 
     path =
       repo
-      |> GitStore.adapter_meta()
+      |> adapter_meta()
       |> Adapter.repository(prefix(repo_layout, origin))
       |> Map.fetch!(:path)
 

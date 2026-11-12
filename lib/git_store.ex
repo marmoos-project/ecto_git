@@ -12,8 +12,10 @@ defmodule GitStore do
   selects: a `:prefix` option of `read/4`, or a struct's
   `__meta__.prefix`.
   """
+  import GitStore.Utils
 
   alias GitStore.Adapter
+  alias GitStore.Media
   alias GitStore.Schema
 
   require Logger
@@ -56,36 +58,13 @@ defmodule GitStore do
   @spec read(module(), module(), Path.t(), [read_opt()]) ::
           {:ok, Ecto.Schema.t()} | {:error, read_error()}
   def read(repo, schema, path, opts \\ []) do
-    codec!(schema)
-    prefix = Keyword.validate!(opts, prefix: nil)[:prefix]
+    prefix = Keyword.get(opts, :prefix, nil)
 
     with {:ok, rel} <- safe_relative(path),
          {:ok, string} <- File.read(Path.join(root(repo, prefix), rel)),
          {:ok, struct} <- Schema.load(schema, string) do
       {:ok, Ecto.put_meta(struct, prefix: prefix, source: source_of(struct, rel))}
     end
-  end
-
-  # What `rel` is in, given the struct's file name from its primary key.
-  defp source_of(%schema{} = struct, rel) do
-    fields = Ecto.primary_key(struct)
-
-    if Schema.singleton?(schema) or Enum.any?(fields, fn {_field, value} -> is_nil(value) end) do
-      schema.__schema__(:source)
-    else
-      file = Path.relative_to(path_in(struct, "/", fields), "/")
-
-      cond do
-        rel == file -> "/"
-        String.ends_with?(rel, "/" <> file) -> String.trim_trailing(rel, "/" <> file)
-        true -> schema.__schema__(:source)
-      end
-    end
-  end
-
-  # The path of `struct`'s document under `root`, in the empty source.
-  defp path_in(%schema{}, root, fields) do
-    codec!(schema).path(%{path: root}, %{schema: schema, source: ""}, fields)
   end
 
   @doc """
@@ -101,7 +80,14 @@ defmodule GitStore do
   def get(repo, repo_layout, name, opts \\ []) do
     schema = document!(repo_layout, name)
     schema_meta = %{schema: schema, source: schema.__schema__(:source)}
-    read(repo, schema, codec!(schema).path(%{path: ""}, schema_meta, []), opts)
+    codec = codec!(schema)
+
+    read(
+      repo,
+      schema,
+      codec.path(%{path: ""}, schema_meta, []),
+      opts
+    )
   end
 
   @doc """
@@ -133,62 +119,15 @@ defmodule GitStore do
   Raises `ArgumentError` on an unknown collection, or an invalid option.
   """
   @spec load(module(), Ecto.Schema.t() | module(), atom(), [load_opt()]) ::
-          {:ok, [Ecto.Schema.t() | GitStore.Media.t()]}
+          {:ok, [Ecto.Schema.t() | Media.t()]}
           | {:error, File.posix() | :unsafe_path | {Path.t(), read_error()}}
   def load(repo, parent, name, opts \\ []) do
     opts = load_opts!(opts, parent)
 
-    case collection!(parent_module(parent), name) do
-      GitStore.Media ->
-        media_opts = opts |> Map.take([:prefix, :order, :offset, :limit]) |> Keyword.new()
-        GitStore.Media.list(repo, parent, name, media_opts)
-
-      schema ->
-        load_documents(repo, parent, name, schema, opts)
-    end
-  end
-
-  defp load_documents(repo, parent, name, schema, opts) do
-    ext = "." <> codec!(schema).ext()
-    root = root(repo, opts.prefix)
-
-    with {:ok, dir} <- Schema.collection_dir(parent, name),
-         {:ok, files} <- ls(Path.join(root, dir)) do
-      files
-      |> Enum.filter(&(Path.extname(&1) == ext and File.regular?(Path.join([root, dir, &1]))))
-      |> page(opts)
-      |> Enum.map(&Path.join(dir, &1))
-      |> read_all(
-        fn rel ->
-          with {:ok, struct} <- read(repo, schema, rel, prefix: opts.prefix),
-               do: {:ok, Ecto.put_meta(struct, source: dir)}
-        end,
-        opts
-      )
-    end
-  end
-
-  defp parent_module(module) when is_atom(module), do: module
-  defp parent_module(%module{}), do: module
-
-  defp collection!(module, name) do
-    case Schema.collections(module) do
-      %{^name => related} -> related
-      _ -> raise ArgumentError, "#{inspect(module)} has no collection #{inspect(name)}"
-    end
-  end
-
-  defp document!(repo_layout, name) do
-    case Schema.documents(repo_layout) do
-      %{^name => schema} ->
-        unless Schema.singleton?(schema),
-          do: raise(ArgumentError, "#{inspect(schema)} is not a singleton document")
-
-        schema
-
-      _ ->
-        raise ArgumentError, "#{inspect(repo_layout)} has no document #{inspect(name)}"
-    end
+    parent
+    |> parent_module()
+    |> collection!(name)
+    |> load_collection(repo, parent, name, opts)
   end
 
   @doc """
@@ -232,12 +171,127 @@ defmodule GitStore do
     end
   end
 
-  @doc false
-  def page(names, %{order: order, offset: offset, limit: limit}) do
-    names
-    |> Enum.sort(order)
-    |> Enum.drop(offset)
-    |> then(&if(limit, do: Enum.take(&1, limit), else: &1))
+  @doc """
+  Loads the collections `preloads` of `structs` with `load/4`, and puts
+  them in their virtual fields, as `Repo.preload/3` does Ecto associations.
+
+  `structs` is a struct, a list of structs, or `nil`. `preloads` is a
+  collection name, or a list of them, each possibly with the collections to
+  preload in turn: `[:crew, logbook: :comments]`. A collection already
+  loaded is loaded again.
+
+  `opts` are `load/4`'s, but `:prefix`: each struct is read in its own
+  repository. They apply to every collection, nested ones too.
+
+  Errors are `{:error, {name, reason}}`, nested as the collections are.
+  """
+  @spec preload(module(), Ecto.Schema.t() | [Ecto.Schema.t()] | nil, atom() | list(), [
+          load_opt()
+        ]) ::
+          {:ok, Ecto.Schema.t() | [Ecto.Schema.t()] | nil} | {:error, {atom(), term()}}
+  def preload(repo, structs, preloads, opts \\ []) do
+    if Keyword.has_key?(opts, :prefix),
+      do: raise(ArgumentError, "preload/4 reads each struct in its own repository: no :prefix")
+
+    do_preload(repo, structs, normalize_preloads!(preloads), opts)
+  end
+
+  @doc """
+  Writes `struct` to the repository of its prefix, with
+  `GitStore.Schema.dump/1`, at the path its codec gives from its source
+  and primary key. Returns that path, relative to the repository.
+
+  The file is neither staged nor committed: `Repo.insert/2` and
+  `Repo.update/2` do that.
+  """
+  @spec write(module(), Ecto.Schema.t()) :: {:ok, Path.t()} | {:error, write_error()}
+  def write(repo, %schema{} = struct) do
+    root = root(repo, prefix(struct))
+    schema_meta = %{schema: schema, source: Ecto.get_meta(struct, :source)}
+    path = codec!(schema).path(%{path: root}, schema_meta, primary_key!(struct))
+
+    with {:ok, rel} <- inside(root, path),
+         :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(path, Schema.dump(struct)) do
+      {:ok, rel}
+    end
+  end
+
+  ###
+  ### Priv
+  ###
+  defp load_collection(Media, repo, parent, name, opts) do
+    media_opts =
+      opts
+      |> Map.take([:prefix, :order, :offset, :limit])
+      |> Keyword.new()
+
+    Media.list(repo, parent, name, media_opts)
+  end
+
+  defp load_collection(schema, repo, parent, name, opts) do
+    ext = "." <> codec!(schema).ext()
+    root = root(repo, opts.prefix)
+
+    with {:ok, dir} <- Schema.collection_dir(parent, name),
+         {:ok, files} <- ls(Path.join(root, dir)) do
+      files
+      |> Enum.filter(&(Path.extname(&1) == ext and File.regular?(Path.join([root, dir, &1]))))
+      |> page(opts)
+      |> Enum.map(&Path.join(dir, &1))
+      |> read_all(
+        fn rel ->
+          with {:ok, struct} <- read(repo, schema, rel, prefix: opts.prefix),
+               do: {:ok, Ecto.put_meta(struct, source: dir)}
+        end,
+        opts
+      )
+    end
+  end
+
+  # What `rel` is in, given the struct's file name from its primary key.
+  defp source_of(%schema{} = struct, rel) do
+    fields = Ecto.primary_key(struct)
+
+    if Schema.singleton?(schema) or Enum.any?(fields, fn {_field, value} -> is_nil(value) end) do
+      schema.__schema__(:source)
+    else
+      file = Path.relative_to(path_in(struct, "/", fields), "/")
+
+      cond do
+        rel == file -> "/"
+        String.ends_with?(rel, "/" <> file) -> String.trim_trailing(rel, "/" <> file)
+        true -> schema.__schema__(:source)
+      end
+    end
+  end
+
+  # The path of `struct`'s document under `root`, in the empty source.
+  defp path_in(%schema{}, root, fields) do
+    codec!(schema).path(%{path: root}, %{schema: schema, source: ""}, fields)
+  end
+
+  defp parent_module(module) when is_atom(module), do: module
+  defp parent_module(%module{}), do: module
+
+  defp collection!(module, name) do
+    case Schema.collections(module) do
+      %{^name => related} -> related
+      _ -> raise ArgumentError, "#{inspect(module)} has no collection #{inspect(name)}"
+    end
+  end
+
+  defp document!(repo_layout, name) do
+    case Schema.documents(repo_layout) do
+      %{^name => schema} ->
+        unless Schema.singleton?(schema),
+          do: raise(ArgumentError, "#{inspect(schema)} is not a singleton document")
+
+        schema
+
+      _ ->
+        raise ArgumentError, "#{inspect(repo_layout)} has no document #{inspect(name)}"
+    end
   end
 
   defp load_opts!(opts, parent) do
@@ -298,34 +352,6 @@ defmodule GitStore do
     end
   end
 
-  @doc false
-  def adapter_meta(repo), do: Ecto.Adapter.lookup_meta(repo.get_dynamic_repo())
-
-  @doc """
-  Loads the collections `preloads` of `structs` with `load/4`, and puts
-  them in their virtual fields, as `Repo.preload/3` does Ecto associations.
-
-  `structs` is a struct, a list of structs, or `nil`. `preloads` is a
-  collection name, or a list of them, each possibly with the collections to
-  preload in turn: `[:crew, logbook: :comments]`. A collection already
-  loaded is loaded again.
-
-  `opts` are `load/4`'s, but `:prefix`: each struct is read in its own
-  repository. They apply to every collection, nested ones too.
-
-  Errors are `{:error, {name, reason}}`, nested as the collections are.
-  """
-  @spec preload(module(), Ecto.Schema.t() | [Ecto.Schema.t()] | nil, atom() | list(), [
-          load_opt()
-        ]) ::
-          {:ok, Ecto.Schema.t() | [Ecto.Schema.t()] | nil} | {:error, {atom(), term()}}
-  def preload(repo, structs, preloads, opts \\ []) do
-    if Keyword.has_key?(opts, :prefix),
-      do: raise(ArgumentError, "preload/4 reads each struct in its own repository: no :prefix")
-
-    do_preload(repo, structs, normalize_preloads!(preloads), opts)
-  end
-
   defp do_preload(_repo, nil, _preloads, _opts), do: {:ok, nil}
 
   defp do_preload(repo, structs, preloads, opts) when is_list(structs) do
@@ -365,27 +391,6 @@ defmodule GitStore do
 
   defp normalize_preloads!(other), do: raise(ArgumentError, "invalid preload: #{inspect(other)}")
 
-  @doc """
-  Writes `struct` to the repository of its prefix, with
-  `GitStore.Schema.dump/1`, at the path its codec gives from its source
-  and primary key. Returns that path, relative to the repository.
-
-  The file is neither staged nor committed: `Repo.insert/2` and
-  `Repo.update/2` do that.
-  """
-  @spec write(module(), Ecto.Schema.t()) :: {:ok, Path.t()} | {:error, write_error()}
-  def write(repo, %schema{} = struct) do
-    root = root(repo, prefix(struct))
-    schema_meta = %{schema: schema, source: Ecto.get_meta(struct, :source)}
-    path = codec!(schema).path(%{path: root}, schema_meta, primary_key!(struct))
-
-    with {:ok, rel} <- inside(root, path),
-         :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(path, Schema.dump(struct)) do
-      {:ok, rel}
-    end
-  end
-
   defp primary_key!(struct) do
     key = Ecto.primary_key!(struct)
 
@@ -401,29 +406,14 @@ defmodule GitStore do
   end
 
   defp root(repo, prefix) do
-    %{path: path} = repo |> adapter_meta() |> Adapter.repository(prefix)
+    %{path: path} =
+      repo
+      |> adapter_meta()
+      |> Adapter.repository(prefix)
+
     path
   end
 
   defp prefix(schema) when is_atom(schema), do: nil
   defp prefix(struct), do: Ecto.get_meta(struct, :prefix)
-
-  @doc false
-  def safe_relative(path) do
-    case Path.safe_relative(path) do
-      {:ok, rel} -> {:ok, rel}
-      :error -> {:error, :unsafe_path}
-    end
-  end
-
-  # A path from a primary key must not leave the repository through a `..`.
-  @doc false
-  def inside(root, path) do
-    rel = Path.relative_to(path, root)
-
-    case ".." in Path.split(path) or Path.safe_relative(rel) do
-      {:ok, ^rel} -> {:ok, rel}
-      _ -> {:error, :unsafe_path}
-    end
-  end
 end

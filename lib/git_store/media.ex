@@ -41,6 +41,8 @@ defmodule GitStore.Media do
   Every function raises `ArgumentError` on an unknown collection, one that is
   not a media collection, or an invalid option.
   """
+  import GitStore.Utils
+
   alias GitStore.Adapter
   alias GitStore.Schema
 
@@ -99,7 +101,7 @@ defmodule GitStore.Media do
          {:ok, paths} <- walk(Path.join(root, dir), "") do
       {:ok,
        paths
-       |> GitStore.page(opts)
+       |> page(opts)
        |> Enum.map(&media(&1, Path.join([root, dir, &1])))
        |> Enum.flat_map(fn
          {:ok, media} -> [media]
@@ -280,7 +282,7 @@ defmodule GitStore.Media do
   defp prefix(struct), do: Ecto.get_meta(struct, :prefix)
 
   defp safe(path) when is_binary(path) do
-    with {:ok, rel} when rel not in ["", "."] <- GitStore.safe_relative(path),
+    with {:ok, rel} when rel not in ["", "."] <- safe_relative(path),
          false <- Enum.any?(Path.split(rel), &(String.downcase(&1) == ".git")) do
       {:ok, rel}
     else
@@ -304,7 +306,7 @@ defmodule GitStore.Media do
   end
 
   defp repository(repo, prefix) do
-    repo |> GitStore.adapter_meta() |> Adapter.repository(prefix)
+    repo |> adapter_meta() |> Adapter.repository(prefix)
   end
 
   # Nested in the caller's transaction, if any. `fun`'s errors write nothing,
