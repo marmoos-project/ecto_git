@@ -114,6 +114,10 @@ defmodule GitStore do
   `GitStore.Schema.repo/2`), in the repository `:prefix` selects. A missing
   directory is an empty collection.
 
+  A media collection, of `GitStore.Media`, is read with
+  `GitStore.Media.list/4`, with the same options but `:ignore_errors`, which
+  does not apply.
+
   Options:
 
     * `:prefix` - the repository, defaults to a struct parent's prefix
@@ -129,11 +133,22 @@ defmodule GitStore do
   Raises `ArgumentError` on an unknown collection, or an invalid option.
   """
   @spec load(module(), Ecto.Schema.t() | module(), atom(), [load_opt()]) ::
-          {:ok, [Ecto.Schema.t()]}
+          {:ok, [Ecto.Schema.t() | GitStore.Media.t()]}
           | {:error, File.posix() | :unsafe_path | {Path.t(), read_error()}}
   def load(repo, parent, name, opts \\ []) do
     opts = load_opts!(opts, parent)
-    schema = collection!(parent_module(parent), name)
+
+    case collection!(parent_module(parent), name) do
+      GitStore.Media ->
+        media_opts = opts |> Map.take([:prefix, :order, :offset, :limit]) |> Keyword.new()
+        GitStore.Media.list(repo, parent, name, media_opts)
+
+      schema ->
+        load_documents(repo, parent, name, schema, opts)
+    end
+  end
+
+  defp load_documents(repo, parent, name, schema, opts) do
     ext = "." <> codec!(schema).ext()
     root = root(repo, opts.prefix)
 
@@ -185,8 +200,9 @@ defmodule GitStore do
   which has no prefix: give one to `Repo.insert/2`. For a repo, `name` may
   also be one of its singleton documents.
 
-  Raises `ArgumentError` on an unknown collection or document, or a
-  directory that would leave the repository.
+  Raises `ArgumentError` on an unknown collection or document, a media
+  collection (see `GitStore.Media`), or a directory that would leave the
+  repository.
   """
   @spec build(Ecto.Schema.t() | module(), atom(), map() | keyword()) :: Ecto.Schema.t()
   def build(parent, name, attrs \\ %{}) do
@@ -196,6 +212,13 @@ defmodule GitStore do
       module |> document!(name) |> struct!(attrs)
     else
       schema = collection!(module, name)
+
+      if schema == GitStore.Media,
+        do:
+          raise(
+            ArgumentError,
+            "#{inspect(module)}.#{name} is a media collection: see GitStore.Media"
+          )
 
       case Schema.collection_dir(parent, name) do
         {:ok, dir} ->

@@ -333,7 +333,7 @@ defmodule GitStore.Adapter do
   not read in memory.
 
   A rollback restores `rel`, as for a document. Used by
-  `GitStore.Media.put/5`.
+  `GitStore.Media.put/6`.
   """
   @spec put_file!(adapter_meta(), Path.t(), Path.t(), String.t()) :: :ok
   def put_file!(meta, rel, source, message) do
@@ -346,7 +346,7 @@ defmodule GitStore.Adapter do
 
   @doc """
   Removes the file `rel` from the repository of `meta`, in a transaction, and
-  the directories it leaves empty. Used by `GitStore.Media.delete/4`.
+  the directories it leaves empty. Used by `GitStore.Media.delete/5`.
   """
   @spec remove_file!(adapter_meta(), Path.t(), String.t()) :: :ok
   def remove_file!(meta, rel, message) do

@@ -64,6 +64,9 @@ defmodule GitStore.Schema do
   reads them, and `Repo.insert/2` writes one there. An update changing a
   document's primary key moves its collections along.
 
+  `collection(name, GitStore.Media)` declares a media collection instead: a
+  directory of plain files, written and read with `GitStore.Media`.
+
   In a document, it also defines the virtual field `name`, not loaded until
   `GitStore.preload/4` loads it, as an Ecto association's. Ecto knows nothing
   else of it: it is not in `__schema__(:associations)`, and
@@ -235,7 +238,8 @@ defmodule GitStore.Schema do
   @doc """
   Declares the collection `name` of `schema` documents, in a `document/2` or
   `repo/2` block: see [Collections](#module-collections). In a document, it
-  also defines its virtual field.
+  also defines its virtual field. A `schema` of `GitStore.Media` declares a
+  media collection.
   """
   defmacro collection(name, schema) do
     quote bind_quoted: [name: name, related: schema, schema: __MODULE__] do

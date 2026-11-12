@@ -1,28 +1,54 @@
 defmodule GitStore.Media do
   @moduledoc """
-  Media files (images, audio, PDF...) of a document, stored in its
-  repository.
+  Media files (images, audio, PDF...) of a document or a repository, stored
+  in its git repository.
 
-  They are plain files under the directory the parent's `:medias_path` field
-  names, relative to the repository's root: no document describes them, and
-  what a `t:t/0` holds is read from the file and its name. A parent whose
-  `:medias_path` is `nil` has no media.
+  A media collection is declared as a collection of `GitStore.Media`, in a
+  `GitStore.Schema.document/2` or `GitStore.Schema.repo/2` block:
 
-  The repository is the parent's: its prefix, as `GitStore.read/4`
-  reads it. Writes are commits, or part of the caller's `Repo.transaction/2`,
-  which rolls them back as it does documents.
+      repo "ship" do
+        document(:meta, Ship.Meta)
+        collection(:medias, GitStore.Media)
+      end
 
-  Paths are relative to the media directory, and may hold directories
-  (`"2026/cape.jpg"`). A path or a `:medias_path` that is not relative, has a
-  `..` or a `.git` segment, is `{:error, :unsafe_path}`.
+      document "logbook" do
+        collection(:photos, GitStore.Media)
+      end
+
+  Its files are plain files under the collection's directory,
+  `GitStore.Schema.collection_dir/2`: `medias/` at the root of a `ship`
+  repository, `logbook/<id>/photos/` for a log entry. No document describes
+  them: what a `t:t/0` holds is read from the file and its name. As for
+  documents' collections, a document's media follow it when an update changes
+  its primary key, and are left in place when it is deleted.
+
+  `parent` is a document struct, in its repository, or a repo module, in the
+  repository the `:prefix` option selects (`GitStore.Adapter.repository/2`),
+  as `GitStore.load/4` reads collections. Every function takes `:prefix`,
+  which defaults to a struct parent's prefix.
+
+  `GitStore.load/4` and `GitStore.preload/4` read a media collection as
+  `list/4` does; `GitStore.build/3` raises on one.
+
+  Writes are commits, or part of the caller's `Repo.transaction/2`, which
+  rolls them back as it does documents.
+
+  Paths are relative to the collection's directory, and may hold directories
+  (`"2026/cape.jpg"`). A path that is not relative, or has a `..` or a `.git`
+  segment, is `{:error, :unsafe_path}`, and so is a collection directory with
+  a `.git` segment.
+
+  Every function raises `ArgumentError` on an unknown collection, one that is
+  not a media collection, or an invalid option.
   """
   alias GitStore.Adapter
+  alias GitStore.Schema
 
   @enforce_keys [:path, :full_path, :content_type, :size]
   defstruct @enforce_keys
 
   @typedoc """
-    * `path` - relative to the parent's media directory
+    * `path` - relative to the collection's directory
     * `full_path` - the absolute path of the file
     * `content_type` - the MIME type, from the file's extension,
       `application/octet-stream` if it is unknown
@@ -35,35 +61,41 @@ defmodule GitStore.Media do
           size: non_neg_integer()
         }
 
-  @type error :: :no_medias | :unsafe_path | File.posix()
+  @typedoc "A document struct, or a repo module."
+  @type parent :: Ecto.Schema.t() | module()
+
+  @type error :: :unsafe_path | File.posix()
+
+  @type prefix_opt :: {:prefix, String.t() | nil}
 
   @type list_opt ::
-          {:order, :asc | :desc}
+          prefix_opt()
+          | {:order, :asc | :desc}
           | {:offset, non_neg_integer()}
           | {:limit, non_neg_integer() | nil}
 
-  @type put_opt :: {:message, String.t()} | {:overwrite, boolean()}
+  @type put_opt :: prefix_opt() | {:message, String.t()} | {:overwrite, boolean()}
+
+  @type delete_opt :: prefix_opt() | {:message, String.t()}
 
   @doc """
-  The media of `parent`: the regular files under its media directory, in
-  subdirectories too, by path. Symbolic links are left out. A missing
-  directory has no media.
+  The media of `parent`'s collection `name`: the regular files under its
+  directory, in subdirectories too, by path. Symbolic links are left out. A
+  missing directory has no media.
 
   Options:
 
+    * `:prefix` - the repository, defaults to a struct parent's prefix
     * `:order` - `:asc` (default) or `:desc`, the order of the paths
     * `:offset` - the number of media skipped, after sorting, defaults to `0`
     * `:limit` - the maximum number of media, defaults to all
-
-  Raises `ArgumentError` on an invalid option, or a parent without a
-  `:medias_path` field.
   """
-  @spec list(module(), Ecto.Schema.t(), [list_opt()]) :: {:ok, [t()]} | {:error, error()}
-  def list(repo, parent, opts \\ []) do
-    opts = list_opts!(opts)
-    root = root(repo, parent)
+  @spec list(module(), parent(), atom(), [list_opt()]) :: {:ok, [t()]} | {:error, error()}
+  def list(repo, parent, name, opts \\ []) do
+    opts = list_opts!(opts, parent)
 
-    with {:ok, dir} <- medias_dir(parent),
+    with {:ok, dir} <- medias_dir(parent, name),
+         root = root(repo, opts.prefix),
          {:ok, paths} <- walk(Path.join(root, dir), "") do
       {:ok,
        paths
@@ -78,37 +110,46 @@ defmodule GitStore.Media do
   end
 
   @doc """
-  The media of `parent` at `path`. A missing file, or one that is not a
-  regular file, is `{:error, :enoent}`.
+  The media at `path` in `parent`'s collection `name`. A missing file, or one
+  that is not a regular file, is `{:error, :enoent}`.
+
+  Options:
+
+    * `:prefix` - the repository, defaults to a struct parent's prefix
   """
-  @spec get(module(), Ecto.Schema.t(), Path.t()) :: {:ok, t()} | {:error, error()}
-  def get(repo, parent, path) do
-    with {:ok, rel, path} <- rel(parent, path) do
-      media(path, Path.join(root(repo, parent), rel))
+  @spec get(module(), parent(), atom(), Path.t(), [prefix_opt()]) ::
+          {:ok, t()} | {:error, error()}
+  def get(repo, parent, name, path, opts \\ []) do
+    opts = Keyword.validate!(opts, prefix: prefix(parent))
+
+    with {:ok, rel, path} <- rel(parent, name, path) do
+      media(path, Path.join(root(repo, opts[:prefix]), rel))
     end
   end
 
   @doc """
-  Copies the local file `source` to `path` in `parent`'s media, and commits
-  it. The content is not read in memory.
+  Copies the local file `source` to `path` in `parent`'s collection `name`,
+  and commits it. The content is not read in memory.
 
   Options:
 
+    * `:prefix` - the repository, defaults to a struct parent's prefix
     * `:message` - the commit message, defaults to `"add <path>"`, or
-      `"update <path>"` when it replaces a file
+      `"update <path>"` when it replaces a file, `path` relative to the
+      repository
     * `:overwrite` - whether to replace an existing file, defaults to `false`:
       an existing file is then `{:error, :eexist}`
 
   A `source` that is not a regular file is `{:error, :enoent}`.
   """
-  @spec put(module(), Ecto.Schema.t(), Path.t(), Path.t(), [put_opt()]) ::
+  @spec put(module(), parent(), atom(), Path.t(), Path.t(), [put_opt()]) ::
           {:ok, t()} | {:error, error()}
-  def put(repo, parent, path, source, opts \\ []) do
-    opts = Keyword.validate!(opts, [:message, overwrite: false])
+  def put(repo, parent, name, path, source, opts \\ []) do
+    opts = Keyword.validate!(opts, [:message, prefix: prefix(parent), overwrite: false])
 
-    with {:ok, rel, path} <- rel(parent, path),
+    with {:ok, rel, path} <- rel(parent, name, path),
          :ok <- regular(source) do
-      transaction(repo, parent, opts, fn meta ->
+      transaction(repo, opts, fn meta ->
         full_path = Path.join(meta.path, rel)
         exists? = File.exists?(full_path)
 
@@ -124,20 +165,22 @@ defmodule GitStore.Media do
   end
 
   @doc """
-  Removes the media of `parent` at `path`, and commits it. A missing file is
-  `{:error, :enoent}`.
+  Removes the media at `path` in `parent`'s collection `name`, and commits it.
+  A missing file is `{:error, :enoent}`.
 
   Options:
 
-    * `:message` - the commit message, defaults to `"delete <path>"`
+    * `:prefix` - the repository, defaults to a struct parent's prefix
+    * `:message` - the commit message, defaults to `"delete <path>"`, `path`
+      relative to the repository
   """
-  @spec delete(module(), Ecto.Schema.t(), Path.t(), [{:message, String.t()}]) ::
+  @spec delete(module(), parent(), atom(), Path.t(), [delete_opt()]) ::
           :ok | {:error, error()}
-  def delete(repo, parent, path, opts \\ []) do
-    opts = Keyword.validate!(opts, [:message])
+  def delete(repo, parent, name, path, opts \\ []) do
+    opts = Keyword.validate!(opts, [:message, prefix: prefix(parent)])
 
-    with {:ok, rel, _path} <- rel(parent, path) do
-      transaction(repo, parent, opts, fn meta ->
+    with {:ok, rel, _path} <- rel(parent, name, path) do
+      transaction(repo, opts, fn meta ->
         case File.lstat(Path.join(meta.path, rel)) do
           {:ok, %File.Stat{type: :regular}} ->
             Adapter.remove_file!(meta, rel, opts[:message] || "delete #{rel}")
@@ -151,6 +194,13 @@ defmodule GitStore.Media do
       end)
     end
   end
+
+  @doc """
+  Whether the collection `name` of `module`, a document schema or a repo, is
+  a media collection.
+  """
+  @spec collection?(module(), atom()) :: boolean()
+  def collection?(module, name), do: Map.get(Schema.collections(module), name) == __MODULE__
 
   ###
   ### Priv
@@ -206,24 +256,28 @@ defmodule GitStore.Media do
     end
   end
 
-  # The file's path in the repository, and in the media directory.
-  defp rel(parent, path) do
-    with {:ok, dir} <- medias_dir(parent),
+  # The file's path in the repository, and in the collection's directory.
+  defp rel(parent, name, path) do
+    with {:ok, dir} <- medias_dir(parent, name),
          {:ok, path} <- safe(path) do
       {:ok, Path.join(dir, path), path}
     end
   end
 
-  defp medias_dir(%schema{} = parent) do
-    unless :medias_path in schema.__schema__(:fields) do
-      raise ArgumentError, "#{inspect(schema)} has no :medias_path field"
-    end
+  defp medias_dir(parent, name) do
+    module = parent_module(parent)
 
-    case parent.medias_path do
-      nil -> {:error, :no_medias}
-      dir -> safe(dir)
-    end
+    unless collection?(module, name),
+      do: raise(ArgumentError, "#{inspect(module)} has no media collection #{inspect(name)}")
+
+    with {:ok, dir} <- Schema.collection_dir(parent, name), do: safe(dir)
   end
+
+  defp parent_module(module) when is_atom(module), do: module
+  defp parent_module(%module{}), do: module
+
+  defp prefix(module) when is_atom(module), do: nil
+  defp prefix(struct), do: Ecto.get_meta(struct, :prefix)
 
   defp safe(path) when is_binary(path) do
     with {:ok, rel} when rel not in ["", "."] <- GitStore.safe_relative(path),
@@ -244,26 +298,29 @@ defmodule GitStore.Media do
     end
   end
 
-  defp root(repo, parent) do
-    %{path: path} = repository(repo, parent)
+  defp root(repo, prefix) do
+    %{path: path} = repository(repo, prefix)
     path
   end
 
-  defp repository(repo, parent) do
-    repo |> GitStore.adapter_meta() |> Adapter.repository(Ecto.get_meta(parent, :prefix))
+  defp repository(repo, prefix) do
+    repo |> GitStore.adapter_meta() |> Adapter.repository(prefix)
   end
 
   # Nested in the caller's transaction, if any. `fun`'s errors write nothing,
   # so they are returned, not rolled back: that would fail the caller's
   # transaction.
-  defp transaction(repo, parent, opts, fun) do
-    meta = repository(repo, parent)
+  defp transaction(repo, opts, fun) do
+    meta = repository(repo, opts[:prefix])
     {:ok, result} = repo.transaction(fn -> fun.(meta) end, Keyword.take(opts, [:message]))
     result
   end
 
-  defp list_opts!(opts) do
-    opts = opts |> Keyword.validate!(order: :asc, offset: 0, limit: nil) |> Map.new()
+  defp list_opts!(opts, parent) do
+    opts =
+      opts
+      |> Keyword.validate!(prefix: prefix(parent), order: :asc, offset: 0, limit: nil)
+      |> Map.new()
 
     case opts do
       %{order: order} when order not in [:asc, :desc] ->
