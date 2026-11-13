@@ -151,18 +151,7 @@ defmodule GitStore.Media do
 
     with {:ok, rel, path} <- rel(parent, name, path),
          :ok <- regular(source) do
-      transaction(repo, opts, fn meta ->
-        full_path = Path.join(meta.path, rel)
-        exists? = File.exists?(full_path)
-
-        if exists? and not opts[:overwrite] do
-          {:error, :eexist}
-        else
-          message = opts[:message] || "#{if exists?, do: "update", else: "add"} #{rel}"
-          Adapter.put_file!(meta, rel, source, message)
-          media(path, full_path)
-        end
-      end)
+      transaction(repo, opts, &do_put(&1, rel, path, source, opts))
     end
   end
 
@@ -182,18 +171,7 @@ defmodule GitStore.Media do
     opts = Keyword.validate!(opts, [:message, prefix: prefix(parent)])
 
     with {:ok, rel, _path} <- rel(parent, name, path) do
-      transaction(repo, opts, fn meta ->
-        case File.lstat(Path.join(meta.path, rel)) do
-          {:ok, %File.Stat{type: :regular}} ->
-            Adapter.remove_file!(meta, rel, opts[:message] || "delete #{rel}")
-
-          {:ok, _other} ->
-            {:error, :enoent}
-
-          {:error, reason} ->
-            {:error, reason}
-        end
-      end)
+      transaction(repo, opts, &do_delete(&1, rel, opts))
     end
   end
 
@@ -207,6 +185,31 @@ defmodule GitStore.Media do
   ###
   ### Priv
   ###
+  defp do_put(meta, rel, path, source, opts) do
+    full_path = Path.join(meta.path, rel)
+    exists? = File.exists?(full_path)
+
+    if exists? and not opts[:overwrite] do
+      {:error, :eexist}
+    else
+      message = opts[:message] || "#{if exists?, do: "update", else: "add"} #{rel}"
+      Adapter.put_file!(meta, rel, source, message)
+      media(path, full_path)
+    end
+  end
+
+  defp do_delete(meta, rel, opts) do
+    case File.lstat(Path.join(meta.path, rel)) do
+      {:ok, %File.Stat{type: :regular}} ->
+        Adapter.remove_file!(meta, rel, opts[:message] || "delete #{rel}")
+
+      {:ok, _other} ->
+        {:error, :enoent}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   defp media(path, full_path) do
     case File.lstat(full_path) do
@@ -231,30 +234,32 @@ defmodule GitStore.Media do
   defp walk(dir, prefix) do
     case File.ls(dir) do
       {:ok, names} ->
-        Enum.reduce_while(names, {:ok, []}, fn name, {:ok, acc} ->
-          path = Path.join(dir, name)
-          rel = if prefix == "", do: name, else: Path.join(prefix, name)
-
-          case File.lstat(path) do
-            {:ok, %File.Stat{type: :regular}} ->
-              {:cont, {:ok, [rel | acc]}}
-
-            {:ok, %File.Stat{type: :directory}} ->
-              case walk(path, rel) do
-                {:ok, paths} -> {:cont, {:ok, paths ++ acc}}
-                {:error, reason} -> {:halt, {:error, reason}}
-              end
-
-            _other ->
-              {:cont, {:ok, acc}}
-          end
-        end)
+        Enum.reduce_while(names, {:ok, []}, &do_walk(dir, prefix, &1, &2))
 
       {:error, :enoent} ->
         {:ok, []}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp do_walk(dir, prefix, name, {:ok, acc}) do
+    path = Path.join(dir, name)
+    rel = if prefix == "", do: name, else: Path.join(prefix, name)
+
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular}} ->
+        {:cont, {:ok, [rel | acc]}}
+
+      {:ok, %File.Stat{type: :directory}} ->
+        case walk(path, rel) do
+          {:ok, paths} -> {:cont, {:ok, paths ++ acc}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+
+      _other ->
+        {:cont, {:ok, acc}}
     end
   end
 

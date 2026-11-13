@@ -31,7 +31,8 @@ defmodule GitStore.MixProject do
       {:yaml_elixir, "~> 2.12"},
       {:ymlr, "~> 5.1"},
       {:mime, "~> 2.0"},
-      {:stream_data, "~> 1.2", only: :test}
+      {:stream_data, "~> 1.2", only: :test},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]
   end
 end

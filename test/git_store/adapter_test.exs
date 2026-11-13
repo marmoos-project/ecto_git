@@ -1,8 +1,8 @@
 defmodule GitStore.AdapterTest do
   use ExUnit.Case, async: true
 
-  alias GitStore.Codec.FrontMatter
   alias GitStore.Adapter
+  alias GitStore.Codec.FrontMatter
 
   defmodule Repo do
     use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter

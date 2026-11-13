@@ -72,8 +72,8 @@ defmodule GitStore.Schema do
   else of it: it is not in `__schema__(:associations)`, and
   `Repo.preload/3`, `cast_assoc/3` and `put_assoc/4` do not handle it.
   """
-  alias GitStore.Codec.Markdown
   alias GitStore.Adapter
+  alias GitStore.Codec.Markdown
 
   @api_version 1
 

@@ -321,14 +321,12 @@ defmodule GitStore.GitRepo do
   def add_remote(%__MODULE__{} = git_repo, name, uri) when is_binary(name) do
     uri = if is_binary(uri), do: uri(uri), else: uri
 
-    cond do
-      Map.has_key?(git_repo.remotes, name) ->
-        {:error, {:exists, name}}
-
-      true ->
-        with :ok <- on_disk(git_repo, :remote_add, [name, URI.to_string(uri)]) do
-          {:ok, %{git_repo | remotes: Map.put(git_repo.remotes, name, uri)}}
-        end
+    if Map.has_key?(git_repo.remotes, name) do
+      {:error, {:exists, name}}
+    else
+      with :ok <- on_disk(git_repo, :remote_add, [name, URI.to_string(uri)]) do
+        {:ok, %{git_repo | remotes: Map.put(git_repo.remotes, name, uri)}}
+      end
     end
   end
 

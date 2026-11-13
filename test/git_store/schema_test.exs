@@ -1,8 +1,8 @@
 defmodule GitStore.SchemaTest do
   use ExUnit.Case, async: true
 
-  alias GitStore.Codec.Markdown
   alias GitStore.Codec.FrontMatter
+  alias GitStore.Codec.Markdown
   alias GitStore.Schema
   alias GitStore.Test.{LogEntry, Trip}
 

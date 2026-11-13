@@ -3,8 +3,8 @@ defmodule GitStore.ReferenceTest do
 
   import Ecto.Changeset, only: [cast: 3]
 
-  alias GitStore.{Reference, Schema}
   alias GitStore.Codec.FrontMatter
+  alias GitStore.{Reference, Schema}
   alias GitStore.Test.Voyage
 
   defmodule Repo do
