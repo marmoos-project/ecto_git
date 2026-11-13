@@ -42,7 +42,6 @@ defmodule GitStore.Adapter do
   @behaviour Ecto.Adapter.Storage
   @behaviour Ecto.Adapter.Transaction
 
-  alias GitStore.Gitmodules
   alias GitStore.Schema
 
   # `path` is the repository written to: `root` until `repository/2` selects
@@ -281,53 +280,6 @@ defmodule GitStore.Adapter do
   end
 
   @doc """
-  Sets the gitlinks `links` in the repository of `meta` (see
-  `repository/2`), in a transaction: by path, the id of the repository linked
-  there, or `nil` to remove the link. `.gitmodules` follows, see
-  `GitStore.Gitmodules`, and so does an empty directory at each
-  link's path, where git expects a submodule that is not checked out.
-
-  A gitlink records the linked repository's `HEAD`, which must exist. It is
-  restored by a rollback, as files are.
-  """
-  @spec put_links!(adapter_meta(), %{Path.t() => String.t() | nil}, String.t()) :: :ok
-  def put_links!(meta, links, message) do
-    in_commit(meta, fn ->
-      ensure_repository!(meta)
-      modules = gitmodules!(meta)
-
-      modules =
-        Enum.reduce(links, modules, fn
-          {path, nil}, modules -> Gitmodules.delete(modules, path)
-          {path, id}, modules -> Gitmodules.put(modules, path, id)
-        end)
-
-      touch(meta, Gitmodules.file_name(), message)
-
-      cond do
-        modules != %{} ->
-          write!(meta, Gitmodules.file_name(), Gitmodules.dump(modules))
-
-        File.exists?(absolute(meta, Gitmodules.file_name())) ->
-          remove!(meta, Gitmodules.file_name())
-
-        true ->
-          :ok
-      end
-
-      for {path, id} <- links do
-        touch(meta, path, message, :gitlinks)
-
-        if id,
-          do: put_gitlink!(meta, path, head!(repository(meta, id))),
-          else: drop_gitlink(meta, path)
-      end
-
-      :ok
-    end)
-  end
-
-  @doc """
   Copies the local file `source` to `rel`, in the repository of `meta` (see
   `repository/2`), in a transaction, replacing what is there. The content is
   not read in memory.
@@ -355,57 +307,6 @@ defmodule GitStore.Adapter do
       remove!(meta, rel)
       :ok
     end)
-  end
-
-  defp gitmodules!(meta) do
-    case Gitmodules.read(meta.path) do
-      {:ok, modules} -> modules
-      {:error, reason} -> raise "cannot read .gitmodules in #{meta.path}: #{inspect(reason)}"
-    end
-  end
-
-  defp head!(%{path: path}) do
-    case git(path, :rev_parse, ["HEAD"]) do
-      {:ok, sha} -> sha
-      {:error, reason} -> raise "cannot link #{path}, it has no commit: #{inspect(reason)}"
-    end
-  end
-
-  defp put_gitlink!(meta, path, sha) do
-    File.mkdir_p!(absolute(meta, path))
-    git!(meta, :index_add_gitlink, [path, sha])
-  end
-
-  defp drop_gitlink(meta, path) do
-    unstage(meta, path)
-    File.rmdir(absolute(meta, path))
-    prune_directories(meta, path)
-  end
-
-  # The gitlink at `path` in HEAD, if any: its parent tree lists it.
-  defp head_gitlink(meta, path) do
-    dir = if Path.dirname(path) == ".", do: "", else: Path.dirname(path)
-    name = Path.basename(path)
-
-    case git(meta.path, :cat_file, ["HEAD:#{dir}"]) do
-      {:ok, %{type: :tree, commits: entries}} ->
-        Enum.find_value(entries, fn
-          {^name, "commit", sha, _mode} -> sha
-          _ -> nil
-        end)
-
-      _ ->
-        nil
-    end
-  end
-
-  defp restore_gitlinks!(meta, gitlinks) do
-    for path <- gitlinks do
-      case head_gitlink(meta, path) do
-        nil -> drop_gitlink(meta, path)
-        sha -> put_gitlink!(meta, path, sha)
-      end
-    end
   end
 
   @impl Ecto.Adapter.Transaction
@@ -492,21 +393,13 @@ defmodule GitStore.Adapter do
     result
   end
 
-  # `kind` is :touched for a file, :gitlinks for a gitlink: they are restored
-  # differently.
-  defp touch(meta, rel, message, kind \\ :touched) do
+  defp touch(meta, rel, message) do
     state = Process.get(key(meta))
-
-    repo =
-      Map.get(state.repos, meta.path, %{
-        touched: MapSet.new(),
-        gitlinks: MapSet.new(),
-        messages: []
-      })
+    repo = Map.get(state.repos, meta.path, %{touched: MapSet.new(), messages: []})
 
     repo = %{
       repo
-      | kind => MapSet.put(Map.fetch!(repo, kind), rel),
+      | touched: MapSet.put(repo.touched, rel),
         messages: [message | repo.messages]
     }
 
@@ -523,9 +416,8 @@ defmodule GitStore.Adapter do
   end
 
   defp restore_all!(meta) do
-    for {path, %{touched: touched, gitlinks: gitlinks}} <- Process.get(key(meta)).repos do
+    for {path, %{touched: touched}} <- Process.get(key(meta)).repos do
       restore!(%{meta | path: path}, touched)
-      restore_gitlinks!(%{meta | path: path}, gitlinks)
       forget(meta, path)
     end
   end
@@ -861,22 +753,6 @@ defmodule GitStore.Adapter do
     if MapSet.size(touched) > 0 do
       message = opts[:message] || messages |> Enum.reverse() |> Enum.uniq() |> Enum.join("\n")
       git!(meta, :commit, [message])
-    end
-  end
-
-  # {:ok, result} or {:error, reason}, whether egit returns or raises it.
-  defp git(path, fun, args) do
-    case Egit.open(path) do
-      {:ok, repo} ->
-        case Egit.run(repo, fun, args) do
-          {:ok, {:error, reason}} -> {:error, reason}
-          {:ok, {:ok, result}} -> {:ok, result}
-          {:ok, result} -> {:ok, result}
-          {:error, reason} -> {:error, reason}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
     end
   end
 
