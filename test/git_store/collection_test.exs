@@ -126,6 +126,49 @@ defmodule GitStore.CollectionTest do
       refute Schema.dump(%Note{id: "a", title: "Out"}) =~ "replies"
     end
 
+    test ":dir overrides the directory, relative to the parent's" do
+      [{module, _}] =
+        compile("""
+        @primary_key {:id, :string, autogenerate: false}
+        document "x" do
+          collection(:a, Foo, dir: "media/./photos")
+          collection(:b, Foo)
+        end
+        """)
+
+      assert module.__git_schema__(:collection_dirs) == %{a: "media/photos", b: "b"}
+      assert Schema.collection_dir(struct(module, id: "1"), :a) == "x/1/media/photos"
+      assert Collection.dir!(module, :b) == "b"
+
+      [{repo, _}] = compile(~s|repo "r" do\ncollection(:a, Foo, dir: "docs")\nend|)
+      assert Schema.collection_dir(repo, :a) == "docs"
+    end
+
+    test "an unsafe :dir raises" do
+      for dir <- [~s|"../a"|, ~s|"/a"|, ~s|"a/.git"|, ~s|""|, ~s|"."|, ":a"] do
+        assert_raise ArgumentError, ~r/:dir is unsafe/, fn ->
+          compile(~s|document "x" do\ncollection(:a, Foo, dir: #{dir})\nend|)
+        end
+      end
+    end
+
+    test "two collections cannot share a directory" do
+      for code <- [
+            ~s|collection(:a, Foo, dir: "b")\ncollection(:b, Bar)|,
+            ~s|collection(:a, Foo, dir: "c")\ncollection(:b, Bar, dir: "c")|
+          ] do
+        assert_raise ArgumentError, ~r/:b and :a share the directory/, fn ->
+          compile(~s|document "x" do\n#{code}\nend|)
+        end
+      end
+    end
+
+    test "an unknown option raises" do
+      assert_raise ArgumentError, ~r/unknown keys \[:nope\]/, fn ->
+        compile(~s|document "x" do\ncollection(:a, Foo, nope: 1)\nend|)
+      end
+    end
+
     test "declared twice raises" do
       assert_raise ArgumentError, ~r/:a declared twice/, fn ->
         compile(~s|document "x" do\ncollection(:a, Foo)\ncollection(:a, Bar)\nend|)

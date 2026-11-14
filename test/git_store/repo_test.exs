@@ -29,7 +29,8 @@ defmodule GitStore.RepoTest do
 
   describe "repo/2" do
     test "__git_schema__/1 answers the keys common to documents and repos" do
-      for module <- [Voyage, Trip], key <- [:type, :collections, :documents, :singleton] do
+      for module <- [Voyage, Trip],
+          key <- [:type, :collections, :collection_dirs, :documents, :singleton] do
         module.__git_schema__(key)
       end
 

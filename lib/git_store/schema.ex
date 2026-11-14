@@ -41,7 +41,8 @@ defmodule GitStore.Schema do
   the struct's `__meta__` before the block runs.)
 
   `__git_schema__/1` answers, for any module defined here, `:type`,
-  `:collections`, `:documents` and `:singleton`, which code dispatching on
+  `:collections`, `:collection_dirs`, `:documents` and `:singleton`, which
+  code dispatching on
   either type (as `GitStore.Container`) relies on. A document also answers
   `:body`, `:codec` and `:version`; a repo `:name`.
 
@@ -72,7 +73,9 @@ defmodule GitStore.Schema do
   `Schema` documents belonging to this one, `<name>` in the directory named
   after the document's file without its extension: `logbook/1.md` keeps its
   `:comments` in `logbook/1/comments`, `meta.md` in `meta/comments`. In a
-  repo, it is `<name>` at the root.
+  repo, it is `<name>` at the root. `collection(name, Schema, dir: "...")`
+  gives another directory than `<name>`, in the same place:
+  `dir: "media/photos"` in a log entry is `logbook/1/media/photos`.
 
   `collection_dir/2` gives it. The collection's documents have that
   directory as their source: `GitStore.build/3` makes one, `GitStore.load/4`
@@ -124,12 +127,13 @@ defmodule GitStore.Schema do
       import Ecto.Schema, only: [embedded_schema: 1]
       import GitStore.Schema.Document, only: [document: 2, body: 1]
       import GitStore.Schema.Repo, only: [repo: 2]
-      import GitStore.Schema.Collection, only: [collection: 2]
+      import GitStore.Schema.Collection, only: [collection: 2, collection: 3]
 
       # {:document, source} or {:repo, name}, once defined.
       @__git_schema__ nil
       @__git_codec__ unquote(codec)
       Module.register_attribute(__MODULE__, :__git_collections__, accumulate: true)
+      Module.register_attribute(__MODULE__, :__git_collection_dirs__, accumulate: true)
       Module.register_attribute(__MODULE__, :__git_documents__, accumulate: true)
     end
   end

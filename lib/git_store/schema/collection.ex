@@ -6,16 +6,25 @@ defmodule GitStore.Schema.Collection do
   """
   alias GitStore.Container
   alias GitStore.Schema
+  alias GitStore.Utils
 
   @doc """
   Declares the collection `name` of `schema` documents, in a `document/2` or
   `repo/2` block: see [Collections](GitStore.Schema.html#module-collections).
   In a document, it also defines its virtual field. A `schema` of
   `GitStore.Media` declares a media collection.
+
+  Options:
+
+    * `:dir` - the collection's directory, relative to the parent's (the
+      repository's root for a repo), instead of `name`. It may hold several
+      segments (`"media/photos"`), and must be safe, as
+      `GitStore.Schema.validate_safe_path/1` checks, at compile time. Two
+      collections of a parent cannot share a directory.
   """
-  defmacro collection(name, schema) do
-    quote bind_quoted: [name: name, related: schema, collection: __MODULE__] do
-      if collection.__collection__!(__MODULE__, name, related) == :document do
+  defmacro collection(name, schema, opts \\ []) do
+    quote bind_quoted: [name: name, related: schema, opts: opts, collection: __MODULE__] do
+      if collection.__collection__!(__MODULE__, name, related, opts) == :document do
         Ecto.Schema.field(name, :any,
           virtual: true,
           default: %Ecto.Association.NotLoaded{
@@ -29,19 +38,48 @@ defmodule GitStore.Schema.Collection do
   end
 
   @doc false
-  def __collection__!(module, name, schema) do
-    cond do
-      Module.get_attribute(module, :__git_in_repo__, false) ->
-        Schema.__declare__!(module, :__git_collections__, "collection/2", name, schema)
-        :repo
+  def __collection__!(module, name, schema, opts) do
+    type =
+      cond do
+        Module.get_attribute(module, :__git_in_repo__, false) ->
+          :repo
 
-      match?({:document, _}, Module.get_attribute(module, :__git_schema__)) ->
-        Schema.__declare__!(module, :__git_collections__, "collection/2", name, schema)
-        :document
+        match?({:document, _}, Module.get_attribute(module, :__git_schema__)) ->
+          :document
 
-      true ->
+        true ->
+          raise ArgumentError,
+                "collection/2 must be called in a document/2 or repo/2 block of #{inspect(module)}"
+      end
+
+    Schema.__declare__!(module, :__git_collections__, "collection/2", name, schema)
+    declare_dir!(module, name, Keyword.validate!(opts, [:dir])[:dir])
+    type
+  end
+
+  # The collection's directory, `name` unless `:dir` gives one: unique among
+  # the module's collections.
+  defp declare_dir!(module, name, dir) do
+    dir =
+      case dir && Utils.safe_dir(dir) do
+        nil ->
+          Atom.to_string(name)
+
+        {:ok, dir} ->
+          dir
+
+        {:error, :unsafe_path} ->
+          raise ArgumentError, "collection/2 :dir is unsafe: #{inspect(dir)}"
+      end
+
+    case List.keyfind(Module.get_attribute(module, :__git_collection_dirs__), dir, 1) do
+      nil ->
+        Module.put_attribute(module, :__git_collection_dirs__, {name, dir})
+
+      {other, _dir} ->
         raise ArgumentError,
-              "collection/2 must be called in a document/2 or repo/2 block of #{inspect(module)}"
+              "#{inspect(name)} and #{inspect(other)} share the directory #{inspect(dir)} " <>
+                "in #{inspect(module)}"
     end
   end
 
@@ -60,5 +98,17 @@ defmodule GitStore.Schema.Collection do
         raise ArgumentError,
               "#{inspect(Container.module(container))} has no collection #{inspect(name)}"
     end
+  end
+
+  @doc """
+  The directory of the collection `name` of `container`, relative to the
+  parent's: its `:dir`, or `name`. Raises `ArgumentError` if it declares
+  no such collection. See `GitStore.Schema.collection_dir/2` for the
+  directory relative to the repository's root.
+  """
+  @spec dir!(Container.t(), atom()) :: Path.t()
+  def dir!(container, name) do
+    fetch!(container, name)
+    Map.fetch!(Container.module(container).__git_schema__(:collection_dirs), name)
   end
 end

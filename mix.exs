@@ -27,7 +27,7 @@ defmodule GitStore.MixProject do
   defp deps do
     [
       {:ecto, "~> 3.14"},
-      {:egit, github: "marmoos-project/egit"},
+      {:egit, github: "marmoos-project/egit", branch: "mob"},
       {:yaml_elixir, "~> 2.12"},
       {:ymlr, "~> 5.1"},
       {:mime, "~> 2.0"},

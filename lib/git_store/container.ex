@@ -49,8 +49,7 @@ defimpl GitStore.Container, for: Atom do
     unless Schema.type(module) == :repo,
       do: raise(ArgumentError, "#{inspect(module)} is not a repo: its collections need a struct")
 
-    Collection.fetch!(module, name)
-    Atom.to_string(name)
+    Collection.dir!(module, name)
   end
 
   def module(module), do: module
@@ -67,12 +66,12 @@ defimpl GitStore.Container, for: Any do
   def documents(%_{}), do: %{}
 
   def collection_dir(%schema{} = struct, name) do
-    Collection.fetch!(schema, name)
+    dir = Collection.dir!(schema, name)
 
     struct
     |> Document.path!()
     |> Path.rootname()
-    |> Path.join(Atom.to_string(name))
+    |> Path.join(dir)
   end
 
   def module(%module{}), do: module
