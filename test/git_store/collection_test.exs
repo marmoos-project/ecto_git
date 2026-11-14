@@ -4,7 +4,9 @@ defmodule GitStore.CollectionTest do
   import Ecto.Changeset, only: [change: 2, unique_constraint: 2, unique_constraint: 3]
   import ExUnit.CaptureLog
 
+  alias GitStore.Container
   alias GitStore.Schema
+  alias GitStore.Schema.Collection
 
   defmodule Repo do
     use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter
@@ -157,7 +159,7 @@ defmodule GitStore.CollectionTest do
       end
 
       [{module, _}] = compile(~s|embedded_schema do\nbody(:a)\nend|)
-      assert Schema.body_field(module) == nil
+      refute function_exported?(module, :__git_schema__, 1)
       assert :a in module.__schema__(:fields)
     end
 
@@ -172,21 +174,66 @@ defmodule GitStore.CollectionTest do
     end
   end
 
+  describe "Collection.fetch!/2" do
+    test "the collection's schema, of a repo, a document schema or struct" do
+      assert Collection.fetch!(Voyage, :notes) == Note
+      assert Collection.fetch!(Note, :replies) == Reply
+      assert Collection.fetch!(%Note{id: "a"}, :readers) == Person
+    end
+
+    test "raises on an unknown collection" do
+      assert_raise ArgumentError, ~r/CollectionTest.Note has no collection :nope/, fn ->
+        Collection.fetch!(%Note{}, :nope)
+      end
+    end
+  end
+
+  describe "Container" do
+    test "module/1 and prefix/1, of a module or a struct" do
+      note = Ecto.put_meta(%Note{id: "a"}, prefix: "b")
+
+      assert Container.module(Voyage) == Voyage
+      assert Container.module(note) == Note
+      assert Container.prefix(Voyage) == nil
+      assert Container.prefix(note) == "b"
+    end
+  end
+
+  describe "cast_parent/3" do
+    test "puts the collection's source and the parent's prefix" do
+      note = Ecto.put_meta(%Note{id: "a"}, prefix: "b")
+      reply = Schema.cast_parent(%Reply{}, :replies, note)
+
+      assert Ecto.get_meta(reply, :source) == "notes/a/replies"
+      assert Ecto.get_meta(reply, :prefix) == "b"
+
+      note = Schema.cast_parent(%Note{}, :notes, Voyage)
+      assert Ecto.get_meta(note, :source) == "notes"
+      assert Ecto.get_meta(note, :prefix) == nil
+    end
+
+    test "raises on a struct of another schema" do
+      assert_raise ArgumentError, ~r/Note.replies holds .*Reply, not .*Person/, fn ->
+        Schema.cast_parent(%Person{}, :replies, %Note{id: "a"})
+      end
+    end
+  end
+
   describe "collection_dir/2" do
     test "of a repo, at the root" do
-      assert Schema.collection_dir(Voyage, :notes) == {:ok, "notes"}
+      assert Schema.collection_dir(Voyage, :notes) == "notes"
     end
 
     test "of a document, named after its file" do
-      assert Schema.collection_dir(%Trip{}, :photos) == {:ok, "meta/photos"}
-      assert Schema.collection_dir(%Note{id: "a"}, :replies) == {:ok, "notes/a/replies"}
+      assert Schema.collection_dir(%Trip{}, :photos) == "meta/photos"
+      assert Schema.collection_dir(%Note{id: "a"}, :replies) == "notes/a/replies"
 
       note = Ecto.put_meta(%Note{id: "2026/a"}, source: "x/notes")
-      assert Schema.collection_dir(note, :replies) == {:ok, "x/notes/2026/a/replies"}
+      assert Schema.collection_dir(note, :replies) == "x/notes/2026/a/replies"
     end
 
-    test "an unsafe directory" do
-      assert Schema.collection_dir(%Note{id: "../.."}, :replies) == {:error, :unsafe_path}
+    test "is not checked: a primary key may leave the repository" do
+      assert Schema.collection_dir(%Note{id: "../.."}, :replies) == "notes/../../replies"
     end
 
     test "raises on an unknown collection or a missing primary key" do

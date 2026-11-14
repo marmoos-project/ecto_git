@@ -28,10 +28,18 @@ defmodule GitStore.RepoTest do
   end
 
   describe "repo/2" do
+    test "__git_schema__/1 answers the keys common to documents and repos" do
+      for module <- [Voyage, Trip], key <- [:type, :collections, :documents, :singleton] do
+        module.__git_schema__(key)
+      end
+
+      assert Voyage.__git_schema__(:singleton) == false
+      assert Trip.__git_schema__(:documents) == %{}
+    end
+
     test "declares documents and collections, by name" do
-      assert Schema.repo?(Voyage)
-      refute Schema.git?(Voyage)
-      refute Schema.repo?(Trip)
+      assert Schema.type(Voyage) == :repo
+      assert Schema.type(Trip) == :document
       assert Voyage.__git_schema__(:name) == "voyage"
       assert Schema.documents(Voyage) == %{meta: Trip}
       assert Schema.collections(Voyage) == %{logbook: LogEntry}

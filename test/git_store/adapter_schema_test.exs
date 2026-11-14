@@ -26,6 +26,15 @@ defmodule GitStore.AdapterSchemaTest do
     end
   end
 
+  defmodule Plain do
+    use Ecto.Schema
+
+    @primary_key {:id, :string, autogenerate: false}
+    schema "plain" do
+      field(:title, :string)
+    end
+  end
+
   defmodule Doc do
     use GitStore.Schema
 
@@ -105,15 +114,6 @@ defmodule GitStore.AdapterSchemaTest do
     end
   end
 
-  defmodule Plain do
-    use Ecto.Schema
-
-    @primary_key {:id, :string, autogenerate: false}
-    schema "plain" do
-      field(:title, :string)
-    end
-  end
-
   @rel "docs/one.md"
 
   @moduletag :tmp_dir
@@ -145,6 +145,11 @@ defmodule GitStore.AdapterSchemaTest do
   defp doc(fields \\ []), do: struct!(%Doc{id: "one", title: "One", text: "Body\n"}, fields)
 
   describe "insert" do
+    test "a schema that is not a document is refused", %{dir: dir} do
+      assert_raise ArgumentError, ~r/is not a document/, fn -> Repo.insert!(%Plain{id: "one"}) end
+      assert subjects(dir) == []
+    end
+
     test "writes and commits a document at the path of its id", %{dir: dir} do
       assert %Doc{id: "one"} = Repo.insert!(doc())
 
@@ -183,15 +188,6 @@ defmodule GitStore.AdapterSchemaTest do
     test "without a primary key, is refused", %{dir: dir} do
       assert_raise KeyError, ~r/:id/, fn -> Repo.insert!(%Doc{title: "One"}) end
       assert subjects(dir) == []
-    end
-
-    test "an id leaving its source is refused", %{dir: dir} do
-      for id <- ["../outside", "../../outside", "a/../../other/one"] do
-        assert_raise ArgumentError, ~r/unsafe path/, fn -> Repo.insert!(doc(id: id)) end
-      end
-
-      assert subjects(dir) == []
-      assert clean?(dir)
     end
 
     test "generates the dates, stored in the front matter", %{dir: dir} do
@@ -240,14 +236,15 @@ defmodule GitStore.AdapterSchemaTest do
       assert {%{"item" => %{"name" => "Winch"}}, _} = document(dir, @rel)
       assert length(subjects(dir)) == 1
     end
-
-    test "a schema that is not stored in git is refused", %{dir: dir} do
-      assert_raise ArgumentError, ~r/not stored in git/, fn -> Repo.insert!(%Plain{id: "one"}) end
-      assert subjects(dir) == []
-    end
   end
 
   describe "insert_all" do
+    test "a source without a schema is refused" do
+      assert_raise ArgumentError, ~r/nil is not a document/, fn ->
+        Repo.insert_all("docs", [[id: "one"]])
+      end
+    end
+
     test "writes all the rows in one commit", %{dir: dir} do
       rows = [[id: "one", title: "One"], [id: "two", title: "Two"]]
 
@@ -274,12 +271,6 @@ defmodule GitStore.AdapterSchemaTest do
       refute File.exists?(Path.join(dir, "docs/two.md"))
       assert length(subjects(dir)) == 1
       assert clean?(dir)
-    end
-
-    test "a source without a schema is refused" do
-      assert_raise ArgumentError, ~r/not stored in git/, fn ->
-        Repo.insert_all("docs", [[id: "one"]])
-      end
     end
   end
 
@@ -355,14 +346,6 @@ defmodule GitStore.AdapterSchemaTest do
       end
 
       assert {%{"title" => "Two"}, _} = document(dir, @rel)
-    end
-
-    test "an id leaving its source is refused" do
-      entry = %{Repo.insert!(doc()) | id: "../outside"}
-
-      assert_raise ArgumentError, ~r/unsafe path/, fn ->
-        Repo.update!(change(entry, title: "Two"))
-      end
     end
   end
 

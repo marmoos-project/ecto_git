@@ -2,7 +2,8 @@ defmodule GitStore.Adapter do
   @moduledoc """
   Ecto adapter for a git-backed repository.
 
-  A schema using `GitStore.Schema` is stored here (`GitStore.Schema.git?/1`).
+  Only a schema defined with `GitStore.Schema.Document.document/2` is stored
+  here; any other schema, or a bare source, raises.
   Its `GitStore.Codec` makes the path of a document from its primary key, and
   encodes and decodes it.
 
@@ -243,7 +244,7 @@ defmodule GitStore.Adapter do
 
     in_commit(meta, fn ->
       codec = codec!(schema_meta)
-      rel = relative_path!(meta, schema_meta, filters)
+      rel = relative_path(meta, schema_meta, filters)
 
       with {:ok, document, body} <- read_document(meta, codec, rel),
            :ok <- check_filters(schema_meta, codec, document, filters),
@@ -268,7 +269,7 @@ defmodule GitStore.Adapter do
 
     in_commit(meta, fn ->
       codec = codec!(schema_meta)
-      rel = relative_path!(meta, schema_meta, filters)
+      rel = relative_path(meta, schema_meta, filters)
 
       with {:ok, document, _body} <- read_document(meta, codec, rel),
            :ok <- check_filters(schema_meta, codec, document, filters) do
@@ -430,7 +431,7 @@ defmodule GitStore.Adapter do
 
   defp put_new(meta, schema_meta, fields, on_conflict, opts) do
     codec = codec!(schema_meta)
-    rel = relative_path!(meta, schema_meta, fields)
+    rel = relative_path(meta, schema_meta, fields)
     action = conflict_action(on_conflict)
 
     case File.exists?(absolute(meta, rel)) and action do
@@ -470,28 +471,18 @@ defmodule GitStore.Adapter do
   # The name `unique_constraint(:id)` looks for, the same in any collection.
   defp unique(%{schema: schema}), do: [unique: "#{schema.__schema__(:source)}_id_index"]
 
-  # Only GitStore schemas are stored: not an Ecto schema, nor a bare source.
-  defp codec!(%{schema: schema}) do
-    if Schema.git?(schema),
-      do: Schema.codec(schema),
-      else: raise(ArgumentError, "#{inspect(schema)} is not stored in git")
-  end
+  # Only GitStore documents are stored: not an Ecto schema, nor a bare source.
+  defp codec!(%{schema: schema}), do: schema |> Schema.document!() |> Schema.codec()
 
-  # An id may hold directories, but stays under its source.
-  defp relative_path!(meta, schema_meta, fields) do
-    path = codec!(schema_meta).path(meta, schema_meta, fields)
-    rel = Path.relative_to(path, meta.path)
-
-    with false <- ".." in Path.split(path),
-         {:ok, ^rel} <- Path.safe_relative(rel) do
-      rel
-    else
-      _ -> raise ArgumentError, "unsafe path: #{inspect(path)}"
-    end
+  # An id may hold directories. Safe: see GitStore.Schema, Path safety.
+  defp relative_path(meta, schema_meta, fields) do
+    meta
+    |> codec!(schema_meta).path(schema_meta, fields)
+    |> Path.relative_to(meta.path)
   end
 
   defp new_path(meta, schema_meta, fields, filters, rel) do
-    new_rel = relative_path!(meta, schema_meta, Keyword.merge(filters, fields))
+    new_rel = relative_path(meta, schema_meta, Keyword.merge(filters, fields))
 
     if new_rel != rel and File.exists?(absolute(meta, new_rel)),
       do: {:invalid, unique(schema_meta)},
@@ -508,8 +499,8 @@ defmodule GitStore.Adapter do
     moves =
       for {name, _related} <- Schema.collections(schema),
           old != new,
-          from = collection_dir!(old, name),
-          to = collection_dir!(new, name),
+          from = Schema.collection_dir(old, name),
+          to = Schema.collection_dir(new, name),
           from != to and File.dir?(absolute(meta, from)),
           do: {name, from, to}
 
@@ -523,13 +514,6 @@ defmodule GitStore.Adapter do
   defp document(schema, source, fields) do
     pk = for field <- schema.__schema__(:primary_key), do: {field, Keyword.get(fields, field)}
     schema |> struct(pk) |> Ecto.put_meta(source: source)
-  end
-
-  defp collection_dir!(%schema{} = struct, name) do
-    case Schema.collection_dir(struct, name) do
-      {:ok, dir} -> dir
-      {:error, :unsafe_path} -> raise ArgumentError, "unsafe path for #{inspect(schema)}.#{name}"
-    end
   end
 
   # The files under `dir`, relative to the repository, directories left out.
@@ -588,7 +572,7 @@ defmodule GitStore.Adapter do
   # A singleton's primary key is its location, not part of it.
   defp stored(fields) do
     fields
-    |> Keyword.delete(Schema.singleton_key())
+    |> Keyword.delete(Document.__singleton_key__())
     |> Map.new(fn {field, value} -> {to_string(field), value} end)
   end
 

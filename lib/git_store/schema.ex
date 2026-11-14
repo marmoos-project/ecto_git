@@ -33,11 +33,24 @@ defmodule GitStore.Schema do
   document is in (see [Collections](#module-collections)).
 
   The schema publishes how it is stored through `__git_schema__/1`, which
-  `type/1`, `git?/1`, `singleton?/1`, `codec/1`, `GitStore.Schema.Document.api_version/1`, `body_field/1` and
+  `type/1`, `singleton?/1`, `codec/1`,
+  `GitStore.Schema.Document.api_version/1`, `body_field/1` and
   `collections/1` read: its codec and api version, and what its block
   declares with `body/1` and `collection/2`. The adapter only stores such
   schemas. (Ecto's `@schema_context` cannot hold them: Ecto copies it into
   the struct's `__meta__` before the block runs.)
+
+  `__git_schema__/1` answers, for any module defined here, `:type`,
+  `:collections`, `:documents` and `:singleton`, which code dispatching on
+  either type (as `GitStore.Container`) relies on. A document also answers
+  `:body`, `:codec` and `:version`; a repo `:name`.
+
+  These functions, and those of `GitStore` and `GitStore.Media`, take only
+  modules defined with `document/2` or `repo/2` (and their structs):
+  anything else, as an `embedded_schema` or a plain Ecto schema, is not
+  checked for and raises `UndefinedFunctionError`. Only the entry points
+  given a module from outside check it, with `document!/1` or `repo!/1`:
+  `GitStore.Adapter`, `GitStore.Reference` and `GitStore.GitRepo`.
 
   ## Repositories
 
@@ -49,7 +62,7 @@ defmodule GitStore.Schema do
       `Schema` documents
 
   A repo is not an Ecto schema: `__git_schema__/1` publishes its name,
-  documents and collections, which `repo?/1`, `documents/1` and
+  documents and collections, which `type/1`, `documents/1` and
   `collections/1` read. `GitStore.get/4` reads its documents, and
   `GitStore.load/4` its collections, in the repository its `:prefix` selects.
 
@@ -73,14 +86,31 @@ defmodule GitStore.Schema do
   `GitStore.preload/4` loads it, as an Ecto association's. Ecto knows nothing
   else of it: it is not in `__schema__(:associations)`, and
   `Repo.preload/3`, `cast_assoc/3` and `put_assoc/4` do not handle it.
+
+  ## Path safety
+
+  A path in a repository is safe when it stays inside it, and out of its
+  `.git` directory: `validate_safe_path/1` checks it. It is checked only
+  where a path comes from outside:
+
+    * by the developer, on any path or primary key from a user: a media
+      path, a document's id, a `:source`...
+    * by `GitStore.read/3`, hence `GitStore.load/4`, on the path it reads,
+      and on the path the loaded document's primary key gives, since it
+      comes from the file
+
+  Anything else assumes the paths it is given, and those it derives from a
+  struct's source and primary key, are safe: `collection_dir/2`,
+  `GitStore.write/2`, `Repo.insert/2` and the other writes, and
+  `GitStore.Media`. A collection's name is checked by `collection/2`, at
+  compile time.
   """
   alias GitStore.Adapter
   alias GitStore.Codec.Markdown
   alias GitStore.Container
+  alias GitStore.Schema.Collection
   alias GitStore.Schema.Document
-
-  # A singleton's primary key, never stored.
-  @singleton :__singleton__
+  alias GitStore.Utils
 
   defmacro __using__(opts) do
     codec = Keyword.get(opts, :codec, Markdown)
@@ -103,6 +133,140 @@ defmodule GitStore.Schema do
       Module.register_attribute(__MODULE__, :__git_documents__, accumulate: true)
     end
   end
+
+  @doc """
+  What `module` defines: `:document` with `document/2`, `:repo` with
+  `repo/2`.
+  """
+  @spec type(module()) :: :document | :repo
+  def type(module), do: git_schema(module, :type)
+
+  @doc """
+  `module` if it is defined with `document/2`. Raises `ArgumentError`
+  otherwise, as for an Ecto schema, an `embedded_schema`, `nil` or a
+  missing module.
+  """
+  @spec document!(module()) :: module()
+  def document!(module), do: type!(module, :document)
+
+  @doc """
+  `module` if it is defined with `repo/2`. Raises `ArgumentError`
+  otherwise, as for a document, `nil` or a missing module.
+  """
+  @spec repo!(module()) :: module()
+  def repo!(module), do: type!(module, :repo)
+
+  defp type!(module, type) do
+    if is_atom(module) and Code.ensure_loaded?(module) and
+         function_exported?(module, :__git_schema__, 1) and type(module) == type,
+       do: module,
+       else: raise(ArgumentError, "#{inspect(module)} is not a #{type}")
+  end
+
+  @doc """
+  Whether `schema` is a singleton document, with `@primary_key :singleton`.
+  """
+  @spec singleton?(module()) :: boolean()
+  def singleton?(schema), do: git_schema(schema, :singleton)
+
+  @doc """
+  The codec of the document `schema`, from `use GitStore.Schema, codec: ...`,
+  `GitStore.Codec.Markdown` by default.
+  """
+  @spec codec(module()) :: module()
+  def codec(schema), do: git_schema(schema, :codec)
+
+  @doc """
+  The field holding the body of `schema`'s documents, declared by `body/1`,
+  `nil` if none.
+  """
+  @spec body_field(module()) :: atom() | nil
+  def body_field(schema), do: git_schema(schema, :body)
+
+  @doc """
+  The collections of a document schema or struct, or of a repo, by name:
+  their schema. See `GitStore.Container`.
+  """
+  @spec collections(Container.t()) :: %{atom() => module()}
+  defdelegate collections(container), to: Container
+
+  @doc """
+  The singleton documents of a repo, by name: their schema; none for a
+  document. See `GitStore.Container`.
+  """
+  @spec documents(Container.t()) :: %{atom() => module()}
+  defdelegate documents(container), to: Container
+
+  @doc """
+  The directory of the collection `name` of `parent`, a document struct or
+  a repo, relative to the repository's root: see
+  [Collections](#module-collections).
+
+  The directory is assumed safe (see [Path safety](#module-path-safety)): a
+  repo's always is, a struct's is as safe as its own path.
+
+  Raises `ArgumentError` on an unknown collection, a module that is not a
+  repo, or a struct without its primary key.
+  """
+  @spec collection_dir(Ecto.Schema.t() | module(), atom()) :: Path.t()
+  defdelegate collection_dir(parent, name), to: Container
+
+  @doc """
+  Puts in `struct` the metadata of a document of the collection `name` of
+  `parent`, a document struct or a repo, as `GitStore.build/3` does: its
+  `:source` is the collection's directory (see `collection_dir/2`), its
+  `:prefix` the parent's, `nil` for a repo.
+
+  Raises `ArgumentError` on an unknown collection, a struct of another
+  schema than the collection's, or a parent struct without its primary key.
+  """
+  @spec cast_parent(Ecto.Schema.t(), atom(), Container.t()) :: Ecto.Schema.t()
+  def cast_parent(%schema{} = struct, name, parent) do
+    case Collection.fetch!(parent, name) do
+      ^schema ->
+        Ecto.put_meta(struct,
+          source: collection_dir(parent, name),
+          prefix: Container.prefix(parent)
+        )
+
+      expected ->
+        raise ArgumentError,
+              "#{inspect(Container.module(parent))}.#{name} holds #{inspect(expected)}, " <>
+                "not #{inspect(schema)}"
+    end
+  end
+
+  @doc """
+  `path`, relative and normalized, if it is safe: see
+  [Path safety](#module-path-safety). `{:error, :unsafe_path}` if it is
+  absolute, empty or `"."`, or has a `..` or a `.git` segment (in any case).
+  """
+  @spec validate_safe_path(Path.t()) :: {:ok, Path.t()} | {:error, :unsafe_path}
+  defdelegate validate_safe_path(path), to: Utils, as: :safe_dir
+
+  @doc """
+  The path of a document: `root`, then `source`, then the primary key
+  fields, joined by `_`, with the extension `ext`. A singleton's is `root`,
+  then `<source>.<ext>`. A `DateTime` is written in the ISO 8601 basic
+  format, `20261111T103000Z`, which a file name can hold.
+  """
+  @spec path(map(), map(), keyword(), String.t()) :: Path.t()
+  def path(%{path: root}, %{schema: schema, source: source}, fields, ext) do
+    if singleton?(schema) do
+      Path.join(root, "#{source}.#{ext}")
+    else
+      filename =
+        :primary_key
+        |> schema.__schema__()
+        |> Enum.map_join("_", &segment(Keyword.fetch!(fields, &1)))
+
+      Path.join([root, source, "#{filename}.#{ext}"])
+    end
+  end
+
+  ###
+  ### Helpers for shared schema types
+  ###
 
   # A module defines one document or one repo.
   @doc false
@@ -132,143 +296,20 @@ defmodule GitStore.Schema do
     Module.put_attribute(module, attribute, {name, schema})
   end
 
+  ###
+  ### Private
+  ###
+
   # A single directory name, as an atom.
   defp directory_name?(name) when is_atom(name) and name not in [nil, true, false] do
     dir = Atom.to_string(name)
-    dir != "" and Path.basename(dir) == dir and not String.starts_with?(dir, ".")
+
+    dir != "" and
+      Path.basename(dir) == dir and
+      not String.starts_with?(dir, ".")
   end
 
   defp directory_name?(_name), do: false
-
-  @doc """
-  What `module` defines with `GitStore.Schema`: `:document` or `:repo`,
-  `nil` for anything else, as an `embedded_schema`.
-  """
-  @spec type(module()) :: :document | :repo | nil
-  def type(module) do
-    if is_atom(module) and Code.ensure_loaded?(module) and
-         function_exported?(module, :__git_schema__, 1),
-       do: module.__git_schema__(:type)
-  end
-
-  @doc """
-  Whether `schema` uses `GitStore.Schema` with a `document/2` block, and so is
-  stored in git. An `embedded_schema` is not.
-  """
-  @spec git?(module()) :: boolean()
-  def git?(schema), do: type(schema) == :document
-
-  @doc """
-  Whether `module` is a repository layout, defined by `repo/2`.
-  """
-  @spec repo?(module()) :: boolean()
-  def repo?(module), do: type(module) == :repo
-
-  @doc false
-  def singleton_key, do: @singleton
-
-  @doc """
-  Whether `schema` is a singleton document, with `@primary_key :singleton`.
-  """
-  @spec singleton?(module()) :: boolean()
-  def singleton?(schema), do: git_schema(schema, :singleton, false)
-
-  @doc """
-  The codec of `schema`, `GitStore.Codec.Markdown` if it does not use
-  `GitStore.Schema`, as an embedded schema.
-  """
-  @spec codec(module()) :: module()
-  def codec(schema), do: git_schema(schema, :codec, Markdown)
-
-  @doc """
-  The field holding the body of `schema`'s documents, declared by `body/1`,
-  `nil` if none.
-  """
-  @spec body_field(module()) :: atom() | nil
-  def body_field(schema), do: git_schema(schema, :body, nil)
-
-  @doc """
-  The collections of a document schema or struct, or of a repo, by name:
-  their schema. Anything else has none. See `GitStore.Container`.
-  """
-  @spec collections(Container.t()) :: %{atom() => module()}
-  defdelegate collections(container), to: Container
-
-  @doc """
-  The singleton documents of a repo, by name: their schema. Anything else
-  has none. See `GitStore.Container`.
-  """
-  @spec documents(Container.t()) :: %{atom() => module()}
-  defdelegate documents(container), to: Container
-
-  defp git_schema(schema, key, default) do
-    if git?(schema), do: schema.__git_schema__(key), else: default
-  end
-
-  @doc """
-  The directory of the collection `name` of `parent`, a document struct or
-  a repo, relative to the repository's root: see
-  [Collections](#module-collections).
-
-  `{:error, :unsafe_path}` if the directory would leave the repository.
-  Raises `ArgumentError` on an unknown collection, or a struct without its
-  primary key.
-  """
-  @spec collection_dir(Ecto.Schema.t() | module(), atom()) ::
-          {:ok, Path.t()} | {:error, :unsafe_path}
-  defdelegate collection_dir(parent, name), to: Container
-
-  @doc """
-  Puts in `struct` the metadata of a document of the collection `name` of
-  `parent`, a document struct, as `GitStore.build/3` does: its
-  `:source` is the collection's directory (see `collection_dir/2`), its
-  `:prefix` the parent's, `nil` for a repo.
-
-  Raises `ArgumentError` on an unknown collection, a struct of another
-  schema than the collection's, a parent struct without its primary key, or
-  an unsafe directory.
-  """
-  @spec cast_parent(Ecto.Schema.t(), atom(), Ecto.Schema.t()) :: Ecto.Schema.t()
-  def cast_parent(%schema{} = struct, name, parent) do
-    parent_module = parent.__struct__
-
-    case collection_dir(parent, name) do
-      {:ok, dir} ->
-        expected = Map.fetch!(collections(parent), name)
-
-        unless schema == expected,
-          do:
-            raise(
-              ArgumentError,
-              "#{inspect(parent_module)}.#{name} holds #{inspect(expected)}, not #{inspect(schema)}"
-            )
-
-        Ecto.put_meta(struct, source: dir, prefix: Ecto.get_meta(parent, :prefix))
-
-      {:error, :unsafe_path} ->
-        raise ArgumentError, "unsafe path for #{inspect(parent_module)}.#{name}"
-    end
-  end
-
-  @doc """
-  The path of a document: `root`, then `source`, then the primary key
-  fields, joined by `_`, with the extension `ext`. A singleton's is `root`,
-  then `<source>.<ext>`. A `DateTime` is written in the ISO 8601 basic
-  format, `20261111T103000Z`, which a file name can hold.
-  """
-  @spec path(map(), map(), keyword(), String.t()) :: Path.t()
-  def path(%{path: root}, %{schema: schema, source: source}, fields, ext) do
-    if singleton?(schema) do
-      Path.join(root, "#{source}.#{ext}")
-    else
-      filename =
-        :primary_key
-        |> schema.__schema__()
-        |> Enum.map_join("_", &segment(Keyword.fetch!(fields, &1)))
-
-      Path.join([root, source, "#{filename}.#{ext}"])
-    end
-  end
 
   defp segment(%DateTime{} = at), do: DateTime.to_iso8601(at, :basic)
   defp segment(value), do: to_string(value)
@@ -286,18 +327,33 @@ defmodule GitStore.Schema do
   """
   @spec dump(Ecto.Schema.t()) :: String.t()
   def dump(%schema{} = struct) do
+    body_field = body_field(schema)
+    codec = codec(schema)
+    singleton = Document.__singleton_key__()
+
     {body, document} =
       :fields
       |> schema.__schema__()
-      |> List.delete(@singleton)
-      |> Map.new(fn field ->
-        {to_string(schema.__schema__(:field_source, field)), dump_field!(struct, field)}
+      |> Enum.reduce({nil, %{}}, fn
+        ^singleton, {body, document} ->
+          {body, document}
+
+        ^body_field, {_, document} ->
+          body = dump_field!(struct, body_field)
+          {body, document}
+
+        field, {body, document} ->
+          {body,
+           Map.put(
+             document,
+             to_string(schema.__schema__(:field_source, field)),
+             dump_field!(struct, field)
+           )}
       end)
-      |> Map.pop(to_string(body_field(schema)))
 
     document = Map.put(document, "api_version", Document.api_version(schema))
 
-    case codec(schema).encode(document, body) do
+    case codec.encode(document, body) do
       {:ok, string} ->
         string
 
@@ -356,4 +412,6 @@ defmodule GitStore.Schema do
       do: :ok,
       else: {:error, {:unsupported_api_version, version}}
   end
+
+  defp git_schema(schema, key), do: schema.__git_schema__(key)
 end

@@ -145,24 +145,6 @@ defmodule GitStore.MediaTest do
   end
 
   describe "paths" do
-    test "unsafe paths are refused", %{boat: boat, source: source, repo_dir: repo_dir} do
-      for path <- ["../meta.md", "/etc/passwd", "a/../../x", ".git/config", "a/.GIT/x", "", "."] do
-        assert Media.put(Repo, boat, :medias, path, source) == {:error, :unsafe_path}, path
-        assert Media.get(Repo, boat, :medias, path) == {:error, :unsafe_path}, path
-        assert Media.delete(Repo, boat, :medias, path) == {:error, :unsafe_path}, path
-      end
-
-      assert committed(repo_dir, "meta.md") =~ "name: B"
-    end
-
-    test "an unsafe collection directory is refused", %{source: source} do
-      for id <- ["a/.git", "a/.GIT/b"] do
-        entry = %Entry{id: id} |> Ecto.put_meta(prefix: "b")
-        assert Media.put(Repo, entry, :photos, "x.jpg", source) == {:error, :unsafe_path}, id
-        assert Media.list(Repo, entry, :photos) == {:error, :unsafe_path}, id
-      end
-    end
-
     test "an unknown collection, or one of documents, raises", %{boat: boat, source: source} do
       assert_raise ArgumentError, ~r/no media collection :photos/, fn ->
         Media.put(Repo, boat, :photos, "x.jpg", source)
@@ -215,7 +197,7 @@ defmodule GitStore.MediaTest do
       assert_raise ArgumentError, fn -> Media.list(Repo, boat, :medias, limit: -1) end
     end
 
-    test "a missing directory is empty", %{boat: boat} do
+    test "a missing directory is empty" do
       assert Media.list(Repo, Ship, :medias, prefix: "b") == {:ok, []}
     end
   end

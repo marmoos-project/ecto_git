@@ -52,11 +52,11 @@ defmodule GitStore.ReferenceTest do
     test "needs a repo" do
       assert_raise ArgumentError, ~r/needs a :repo/, fn -> compile("") end
 
-      assert_raise ArgumentError, ~r/:repo must be a repo/, fn ->
+      assert_raise ArgumentError, ~r/is not a repo/, fn ->
         compile(", repo: GitStore.Test.Trip")
       end
 
-      assert_raise ArgumentError, ~r/:repo must be a repo/, fn ->
+      assert_raise ArgumentError, ~r/is not a repo/, fn ->
         compile(", repo: GitStore.ReferenceTest.Missing")
       end
     end

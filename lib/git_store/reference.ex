@@ -1,7 +1,7 @@
 defmodule GitStore.Reference do
   @moduledoc """
   A reference, in a document, to another git repository, laid out by a repo
-  (see `GitStore.Schema.repo/2`):
+  (see `GitStore.Schema.Repo.repo/2`):
 
       document "meta" do
         field :ship, GitStore.Reference, repo: Ship
@@ -34,11 +34,9 @@ defmodule GitStore.Reference do
   def init(opts) do
     repo = Keyword.get(opts, :repo) || raise ArgumentError, "#{inspect(__MODULE__)} needs a :repo"
 
-    unless match?({:module, _}, Code.ensure_compiled(repo)) and Schema.repo?(repo) do
-      raise ArgumentError,
-            "#{inspect(__MODULE__)} :repo must be a repo (GitStore.Schema.repo/2), " <>
-              "got: #{inspect(repo)}"
-    end
+    # Compiled first: the repo may be in the same compilation.
+    Code.ensure_compiled(repo)
+    Schema.repo!(repo)
 
     %{repo: repo, name: repo.__git_schema__(:name)}
   end

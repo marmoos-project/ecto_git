@@ -28,22 +28,6 @@ defmodule GitStoreTest do
     end
   end
 
-  defmodule Embedded do
-    use GitStore.Schema
-
-    embedded_schema do
-      field(:title, :string)
-    end
-  end
-
-  defmodule Bare do
-    use Ecto.Schema
-
-    schema "bare" do
-      field(:title, :string)
-    end
-  end
-
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
@@ -80,14 +64,6 @@ defmodule GitStoreTest do
     assert {:ok, %Untitled{title: "Hello"}} = GitStore.read(Repo, Untitled, "notes/a.md")
   end
 
-  test "a schema without a codec raises" do
-    for schema <- [Bare, Embedded] do
-      assert_raise ArgumentError, ~r/has no codec/, fn ->
-        GitStore.read(Repo, schema, "notes/a.md")
-      end
-    end
-  end
-
   test "errors", %{tmp_dir: dir} do
     write(dir, "notes/none.md", "Body\n")
     write(dir, "notes/bad.md", "---\napi_version: 1\nat: yesterday\n---\n")
@@ -99,6 +75,14 @@ defmodule GitStoreTest do
     assert {:error, {:unsupported_api_version, 0}} = GitStore.read(Repo, Note, "notes/old.md")
     assert {:error, :unsafe_path} = GitStore.read(Repo, Note, "../outside.md")
     assert {:error, :unsafe_path} = GitStore.read(Repo, Note, "/etc/passwd")
+  end
+
+  test "a primary key read from the file must give a safe path", %{tmp_dir: dir} do
+    write(dir, "notes/a.md", "---\napi_version: 1\nid: ../../outside\n---\n")
+    write(dir, "notes/b.md", "---\napi_version: 1\nid: a/.git/x\n---\n")
+
+    assert {:error, :unsafe_path} = GitStore.read(Repo, Note, "notes/a.md")
+    assert {:error, :unsafe_path} = GitStore.read(Repo, Note, "notes/b.md")
   end
 
   test "reads from the dynamic repo", %{tmp_dir: dir} do
@@ -131,22 +115,12 @@ defmodule GitStoreTest do
       assert File.exists?(Path.join(dir, "notes/2026/10/26/03.md"))
     end
 
-    test "an id leaving the repository is refused", %{tmp_dir: dir} do
-      assert {:error, :unsafe_path} = GitStore.write(Repo, %Note{id: "../../outside"})
-      assert {:error, :unsafe_path} = GitStore.write(Repo, %Note{id: "../other"})
-      refute File.exists?(Path.join(dir, "other.md"))
-    end
-
     test "without a primary key, raises", %{tmp_dir: dir} do
       assert_raise Ecto.NoPrimaryKeyValueError, fn ->
         GitStore.write(Repo, %Note{title: "Hello"})
       end
 
       refute File.exists?(Path.join(dir, "notes/.md"))
-    end
-
-    test "a schema without a codec raises" do
-      assert_raise ArgumentError, ~r/has no codec/, fn -> GitStore.write(Repo, %Bare{id: 1}) end
     end
   end
 end

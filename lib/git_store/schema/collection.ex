@@ -45,21 +45,20 @@ defmodule GitStore.Schema.Collection do
     end
   end
 
-  @doc false
-  # Raises unless `module` declares the collection `name`.
-  def check!(module, name) do
-    unless Map.has_key?(Container.collections(module), name),
-      do: raise(ArgumentError, "#{inspect(module)} has no collection #{inspect(name)}")
-  end
+  @doc """
+  The schema of the collection `name` of `container`, a repo, a document
+  schema or struct: a document schema, or `GitStore.Media`. Raises
+  `ArgumentError` if it declares no such collection.
+  """
+  @spec fetch!(Container.t(), atom()) :: module()
+  def fetch!(container, name) do
+    case Container.collections(container) do
+      %{^name => schema} ->
+        schema
 
-  @doc false
-  # `dir`, unless it would leave the repository.
-  def safe_dir(dir) do
-    with false <- ".." in Path.split(dir),
-         {:ok, dir} when dir not in ["", "."] <- Path.safe_relative(dir) do
-      {:ok, dir}
-    else
-      _ -> {:error, :unsafe_path}
+      _ ->
+        raise ArgumentError,
+              "#{inspect(Container.module(container))} has no collection #{inspect(name)}"
     end
   end
 end

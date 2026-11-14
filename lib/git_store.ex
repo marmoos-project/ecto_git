@@ -15,8 +15,11 @@ defmodule GitStore do
   import GitStore.Utils
 
   alias GitStore.Adapter
+  alias GitStore.Container
   alias GitStore.Media
   alias GitStore.Schema
+  alias GitStore.Schema.Collection
+  alias GitStore.Schema.Document
 
   require Logger
 
@@ -27,7 +30,7 @@ defmodule GitStore do
           | {:invalid_data, String.t()}
           | term()
 
-  @type write_error :: File.posix() | :unsafe_path
+  @type write_error :: File.posix()
 
   @type read_opt :: {:prefix, String.t() | nil}
 
@@ -51,6 +54,10 @@ defmodule GitStore do
   does not give its file name, keeps its schema's source. Collections are
   not read: see `load/4`.
 
+  `path`, and the path the loaded primary key gives, are checked with
+  `GitStore.Schema.validate_safe_path/1`: either unsafe is
+  `{:error, :unsafe_path}`.
+
   Options:
 
     * `:prefix` - the repository, see `GitStore.Adapter.repository/2`
@@ -60,16 +67,18 @@ defmodule GitStore do
   def read(repo, schema, path, opts \\ []) do
     prefix = Keyword.get(opts, :prefix, nil)
 
-    with {:ok, rel} <- safe_relative(path),
+    with {:ok, rel} <- Schema.validate_safe_path(path),
          {:ok, string} <- File.read(Path.join(root(repo, prefix), rel)),
-         {:ok, struct} <- Schema.load(schema, string) do
-      {:ok, Ecto.put_meta(struct, prefix: prefix, source: source_of(struct, rel))}
+         {:ok, struct} <- Schema.load(schema, string),
+         struct = Ecto.put_meta(struct, prefix: prefix, source: source_of(struct, rel)),
+         :ok <- validate_document_path(struct) do
+      {:ok, struct}
     end
   end
 
   @doc """
   Reads the singleton document `name` of the repo `repo_layout`, declared
-  with `GitStore.Schema.document/2` in its `repo/2` block, from the
+  with `GitStore.Schema.Document.document/2` in its `repo/2` block, from the
   repository `:prefix` selects, with `read/4`.
 
   Raises `ArgumentError` on an unknown document, or one whose schema is not
@@ -80,7 +89,7 @@ defmodule GitStore do
   def get(repo, repo_layout, name, opts \\ []) do
     schema = document!(repo_layout, name)
     schema_meta = %{schema: schema, source: schema.__schema__(:source)}
-    codec = codec!(schema)
+    codec = Schema.codec(schema)
 
     read(
       repo,
@@ -97,7 +106,7 @@ defmodule GitStore do
   extension, sorted by file name. Their source is that directory.
 
   `parent` is a document struct, in its repository, or a repo (see
-  `GitStore.Schema.repo/2`), in the repository `:prefix` selects. A missing
+  `GitStore.Schema.Repo.repo/2`), in the repository `:prefix` selects. A missing
   directory is an empty collection.
 
   A media collection, of `GitStore.Media`, is read with
@@ -120,13 +129,12 @@ defmodule GitStore do
   """
   @spec load(module(), Ecto.Schema.t() | module(), atom(), [load_opt()]) ::
           {:ok, [Ecto.Schema.t() | Media.t()]}
-          | {:error, File.posix() | :unsafe_path | {Path.t(), read_error()}}
+          | {:error, File.posix() | {Path.t(), read_error()}}
   def load(repo, parent, name, opts \\ []) do
     opts = load_opts!(opts, parent)
 
     parent
-    |> parent_module()
-    |> collection!(name)
+    |> Collection.fetch!(name)
     |> load_collection(repo, parent, name, opts)
   end
 
@@ -135,38 +143,28 @@ defmodule GitStore do
   collection's directory and its prefix `parent`'s, so that `Repo.insert/2`
   writes it there.
 
-  `parent` is a document struct, or a repo (see `GitStore.Schema.repo/2`),
+  `parent` is a document struct, or a repo (see `GitStore.Schema.Repo.repo/2`),
   which has no prefix: give one to `Repo.insert/2`. For a repo, `name` may
   also be one of its singleton documents.
 
-  Raises `ArgumentError` on an unknown collection or document, a media
-  collection (see `GitStore.Media`), or a directory that would leave the
-  repository.
+  Raises `ArgumentError` on an unknown collection or document, or a media
+  collection (see `GitStore.Media`). The source is assumed safe: see
+  [Path safety](GitStore.Schema.html#module-path-safety).
   """
   @spec build(Ecto.Schema.t() | module(), atom(), map() | keyword()) :: Ecto.Schema.t()
   def build(parent, name, attrs \\ %{}) do
-    module = parent_module(parent)
+    module = Container.module(parent)
 
     if Map.has_key?(Schema.documents(module), name) do
       module |> document!(name) |> struct!(attrs)
     else
-      schema = collection!(module, name)
+      case Collection.fetch!(parent, name) do
+        Media ->
+          raise ArgumentError,
+                "#{inspect(module)}.#{name} is a media collection: see GitStore.Media"
 
-      if schema == GitStore.Media,
-        do:
-          raise(
-            ArgumentError,
-            "#{inspect(module)}.#{name} is a media collection: see GitStore.Media"
-          )
-
-      case Schema.collection_dir(parent, name) do
-        {:ok, dir} ->
-          schema
-          |> struct!(attrs)
-          |> Ecto.put_meta(source: dir, prefix: prefix(parent))
-
-        {:error, :unsafe_path} ->
-          raise ArgumentError, "unsafe path for #{inspect(module)}.#{name}"
+        schema ->
+          schema |> struct!(attrs) |> Schema.cast_parent(name, parent)
       end
     end
   end
@@ -206,14 +204,14 @@ defmodule GitStore do
   """
   @spec write(module(), Ecto.Schema.t()) :: {:ok, Path.t()} | {:error, write_error()}
   def write(repo, %schema{} = struct) do
-    root = root(repo, prefix(struct))
+    root = root(repo, Container.prefix(struct))
     schema_meta = %{schema: schema, source: Ecto.get_meta(struct, :source)}
-    path = codec!(schema).path(%{path: root}, schema_meta, primary_key!(struct))
+    codec = Schema.codec(schema)
+    path = codec.path(%{path: root}, schema_meta, primary_key!(struct))
 
-    with {:ok, rel} <- inside(root, path),
-         :ok <- File.mkdir_p(Path.dirname(path)),
+    with :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- File.write(path, Schema.dump(struct)) do
-      {:ok, rel}
+      {:ok, Path.relative_to(path, root)}
     end
   end
 
@@ -230,11 +228,12 @@ defmodule GitStore do
   end
 
   defp load_collection(schema, repo, parent, name, opts) do
-    ext = "." <> codec!(schema).ext()
+    ext = "." <> Schema.codec(schema).ext()
     root = root(repo, opts.prefix)
 
-    with {:ok, dir} <- Schema.collection_dir(parent, name),
-         {:ok, files} <- ls(Path.join(root, dir)) do
+    dir = Schema.collection_dir(parent, name)
+
+    with {:ok, files} <- ls(Path.join(root, dir)) do
       files
       |> Enum.filter(&(Path.extname(&1) == ext and File.regular?(Path.join([root, dir, &1]))))
       |> page(opts)
@@ -246,6 +245,16 @@ defmodule GitStore do
         end,
         opts
       )
+    end
+  end
+
+  # The primary key comes from the file: its path must be safe too. Without
+  # one, the document has no path.
+  defp validate_document_path(struct) do
+    if Enum.any?(Ecto.primary_key(struct), fn {_field, value} -> is_nil(value) end) do
+      :ok
+    else
+      with {:ok, _rel} <- struct |> Document.path!() |> Schema.validate_safe_path(), do: :ok
     end
   end
 
@@ -268,17 +277,7 @@ defmodule GitStore do
 
   # The path of `struct`'s document under `root`, in the empty source.
   defp path_in(%schema{}, root, fields) do
-    codec!(schema).path(%{path: root}, %{schema: schema, source: ""}, fields)
-  end
-
-  defp parent_module(module) when is_atom(module), do: module
-  defp parent_module(%module{}), do: module
-
-  defp collection!(module, name) do
-    case Schema.collections(module) do
-      %{^name => related} -> related
-      _ -> raise ArgumentError, "#{inspect(module)} has no collection #{inspect(name)}"
-    end
+    Schema.codec(schema).path(%{path: root}, %{schema: schema, source: ""}, fields)
   end
 
   defp document!(repo_layout, name) do
@@ -297,7 +296,7 @@ defmodule GitStore do
   defp load_opts!(opts, parent) do
     opts =
       Keyword.validate!(opts,
-        prefix: prefix(parent),
+        prefix: Container.prefix(parent),
         order: :asc,
         offset: 0,
         limit: nil,
@@ -399,12 +398,6 @@ defmodule GitStore do
       else: key
   end
 
-  defp codec!(schema) do
-    if Schema.git?(schema),
-      do: Schema.codec(schema),
-      else: raise(ArgumentError, "#{inspect(schema)} has no codec")
-  end
-
   defp root(repo, prefix) do
     %{path: path} =
       repo
@@ -413,7 +406,4 @@ defmodule GitStore do
 
     path
   end
-
-  defp prefix(schema) when is_atom(schema), do: nil
-  defp prefix(struct), do: Ecto.get_meta(struct, :prefix)
 end

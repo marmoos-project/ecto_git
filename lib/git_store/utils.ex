@@ -14,22 +14,17 @@ defmodule GitStore.Utils do
     Ecto.Adapter.lookup_meta(repo.get_dynamic_repo())
   end
 
+  # See GitStore.Schema.validate_safe_path/1.
   @doc false
-  def safe_relative(path) do
-    case Path.safe_relative(path) do
-      {:ok, rel} -> {:ok, rel}
-      :error -> {:error, :unsafe_path}
-    end
-  end
-
-  # A path from a primary key must not leave the repository through a `..`.
-  @doc false
-  def inside(root, path) do
-    rel = Path.relative_to(path, root)
-
-    case ".." in Path.split(path) or Path.safe_relative(rel) do
-      {:ok, ^rel} -> {:ok, rel}
+  def safe_dir(path) when is_binary(path) do
+    with false <- ".." in Path.split(path),
+         {:ok, rel} when rel not in ["", "."] <- Path.safe_relative(path),
+         false <- Enum.any?(Path.split(rel), &(String.downcase(&1) == ".git")) do
+      {:ok, rel}
+    else
       _ -> {:error, :unsafe_path}
     end
   end
+
+  def safe_dir(_path), do: {:error, :unsafe_path}
 end

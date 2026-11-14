@@ -7,6 +7,9 @@ defmodule GitStore.Schema.Document do
 
   @api_version 1
 
+  # A singleton's primary key, never stored.
+  @singleton :__singleton__
+
   @doc """
   Defines a document schema, with a block: `document "notes" do ... end`.
   It wraps `Ecto.Schema.schema/2`, expanding `@primary_key` first: see
@@ -52,16 +55,17 @@ defmodule GitStore.Schema.Document do
   end
 
   @doc """
-  The `api_version` written in, and required from, `schema`'s documents:
-  the current one for a schema that is not a document, as an embedded
-  schema.
+  The `api_version` written in, and required from, the document `schema`'s
+  documents.
   """
   @spec api_version(module()) :: pos_integer()
-  def api_version(schema) do
-    if Schema.git?(schema),
-      do: schema.__git_schema__(:version),
-      else: @api_version
-  end
+  def api_version(schema), do: schema.__git_schema__(:version)
+
+  @doc false
+  # The hidden primary key of a singleton document: see
+  # [Documents](GitStore.Schema.html#module-documents).
+  @spec __singleton_key__() :: atom()
+  def __singleton_key__, do: @singleton
 
   @doc false
   defmacro __before_compile__(_env) do
@@ -70,6 +74,7 @@ defmodule GitStore.Schema.Document do
       def __git_schema__(:type), do: :document
       def __git_schema__(:body), do: @__git_body__
       def __git_schema__(:collections), do: Map.new(@__git_collections__)
+      def __git_schema__(:documents), do: %{}
       def __git_schema__(:codec), do: @__git_codec__
       def __git_schema__(:version), do: @__git_version__
       def __git_schema__(:singleton), do: @__git_singleton__
@@ -85,7 +90,7 @@ defmodule GitStore.Schema.Document do
         Module.put_attribute(
           module,
           :primary_key,
-          {Schema.singleton_key(), :boolean, default: true}
+          {@singleton, :boolean, default: true}
         )
 
         Module.put_attribute(module, :__git_singleton__, true)
@@ -124,6 +129,7 @@ defmodule GitStore.Schema.Document do
       do: raise(ArgumentError, "#{inspect(schema)} has no primary key: it has no collections")
 
     schema_meta = %{schema: schema, source: Ecto.get_meta(struct, :source)}
-    Schema.codec(schema).path(%{path: "/"}, schema_meta, pk) |> Path.relative_to("/")
+    # Not normalized: a `..` stays, for validate_safe_path/1 to see.
+    Schema.codec(schema).path(%{path: ""}, schema_meta, pk)
   end
 end

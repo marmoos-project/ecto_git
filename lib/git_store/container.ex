@@ -5,7 +5,8 @@ defprotocol GitStore.Container do
 
   Modules are dispatched on `Atom`, structs on `Any`: a document schema
   defined after protocol consolidation, as in a test, is still a container.
-  Any other module or struct holds nothing.
+  Any other module or struct is not one, and is not checked for: it raises
+  `UndefinedFunctionError`.
   """
   @fallback_to_any true
 
@@ -21,33 +22,40 @@ defprotocol GitStore.Container do
   The directory of the collection `name` of `container`, relative to the
   repository's root. See `GitStore.Schema.collection_dir/2`.
   """
-  @spec collection_dir(t(), atom()) :: {:ok, Path.t()} | {:error, :unsafe_path}
+  @spec collection_dir(t(), atom()) :: Path.t()
   def collection_dir(container, name)
+
+  @doc "The module of `container`: itself, or the struct's."
+  @spec module(t()) :: module()
+  def module(container)
+
+  @doc """
+  The prefix of `container`, the repository it is in (see
+  `GitStore.Adapter.repository/2`): a struct's, `nil` for a module.
+  """
+  @spec prefix(t()) :: String.t() | nil
+  def prefix(container)
 end
 
 defimpl GitStore.Container, for: Atom do
   alias GitStore.Schema
   alias GitStore.Schema.Collection
 
-  def collections(module) do
-    if Schema.type(module),
-      do: module.__git_schema__(:collections),
-      else: %{}
-  end
+  def collections(module), do: module.__git_schema__(:collections)
 
-  def documents(module) do
-    if Schema.repo?(module),
-      do: module.__git_schema__(:documents),
-      else: %{}
-  end
+  def documents(module), do: module.__git_schema__(:documents)
 
   def collection_dir(module, name) do
-    unless Schema.repo?(module),
+    unless Schema.type(module) == :repo,
       do: raise(ArgumentError, "#{inspect(module)} is not a repo: its collections need a struct")
 
-    Collection.check!(module, name)
-    Collection.safe_dir(Atom.to_string(name))
+    Collection.fetch!(module, name)
+    Atom.to_string(name)
   end
+
+  def module(module), do: module
+
+  def prefix(_module), do: nil
 end
 
 defimpl GitStore.Container, for: Any do
@@ -59,12 +67,15 @@ defimpl GitStore.Container, for: Any do
   def documents(%_{}), do: %{}
 
   def collection_dir(%schema{} = struct, name) do
-    Collection.check!(schema, name)
+    Collection.fetch!(schema, name)
 
     struct
     |> Document.path!()
     |> Path.rootname()
     |> Path.join(Atom.to_string(name))
-    |> Collection.safe_dir()
   end
+
+  def module(%module{}), do: module
+
+  def prefix(%_{} = struct), do: Ecto.get_meta(struct, :prefix)
 end

@@ -25,7 +25,7 @@ defmodule GitStore.GitRepo do
 
   `checkout/4` clones the `"origin"` remote into the Ecto repo's root, as
   the repository `<repo name>-<id>`: `<repo name>` is the repo layout's
-  (`GitStore.Schema.repo/2`), `<id>` the last segment of origin's path,
+  (`GitStore.Schema.Repo.repo/2`), `<id>` the last segment of origin's path,
   without `.git`. That is also the prefix `GitStore.Adapter.repository/2`
   selects, so its documents are then read and written with
   `prefix: "<repo name>-<id>"`.
@@ -214,8 +214,7 @@ defmodule GitStore.GitRepo do
   """
   @spec prefix(module(), URI.t()) :: String.t()
   def prefix(repo_layout, %URI{} = origin) do
-    unless Schema.repo?(repo_layout),
-      do: raise(ArgumentError, "#{inspect(repo_layout)} is not a repo")
+    Schema.repo!(repo_layout)
 
     id =
       (origin.path || "") |> String.trim_trailing("/") |> Path.basename() |> Path.rootname(".git")

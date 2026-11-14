@@ -63,7 +63,7 @@ defmodule GitStore.SchemaTest do
 
   describe "__git_schema__/1" do
     test "defaults to a markdown document, at the current api version" do
-      assert Schema.git?(LogEntry)
+      assert Schema.type(LogEntry) == :document
       assert LogEntry.__git_schema__(:codec) == Markdown
       assert LogEntry.__git_schema__(:version) == 1
       assert Schema.Document.api_version(LogEntry) == 1
@@ -74,9 +74,7 @@ defmodule GitStore.SchemaTest do
     end
 
     test "an Ecto schema has none" do
-      refute Schema.git?(Typed.Item)
-      refute Schema.git?(nil)
-      assert Schema.Document.api_version(Typed.Item) == 1
+      refute function_exported?(Typed.Item, :__git_schema__, 1)
     end
   end
 
@@ -126,10 +124,53 @@ defmodule GitStore.SchemaTest do
   end
 
   describe "codec/1" do
-    test "is the schema's, Markdown for an Ecto schema" do
+    test "is the schema's, Markdown by default" do
       assert Schema.codec(Custom) == __MODULE__
       assert Schema.codec(LogEntry) == Markdown
-      assert Schema.codec(Typed.Item) == Markdown
+    end
+  end
+
+  describe "document!/1 and repo!/1" do
+    test "give back a module of their type" do
+      assert Schema.document!(LogEntry) == LogEntry
+      assert Schema.repo!(GitStore.Test.Voyage) == GitStore.Test.Voyage
+    end
+
+    test "raise on anything else" do
+      for module <- [Typed.Item, nil, NoSuchModule, GitStore.Test.Voyage] do
+        assert_raise ArgumentError, ~r/is not a document/, fn -> Schema.document!(module) end
+      end
+
+      for module <- [Typed.Item, nil, NoSuchModule, LogEntry] do
+        assert_raise ArgumentError, ~r/is not a repo/, fn -> Schema.repo!(module) end
+      end
+    end
+  end
+
+  describe "validate_safe_path/1" do
+    test "a relative path inside the repository, normalized" do
+      for {path, rel} <- [
+            {"a.md", "a.md"},
+            {"notes/2026/a.md", "notes/2026/a.md"},
+            {"./notes//a.md", "notes/a.md"},
+            {".gitignore", ".gitignore"}
+          ],
+          do: assert(Schema.validate_safe_path(path) == {:ok, rel}, path)
+    end
+
+    test "refuses leaving the repository, or entering .git" do
+      for path <- [
+            "../meta.md",
+            "a/../../x",
+            "a/../b",
+            "/etc/passwd",
+            ".git/config",
+            "a/.GIT/x",
+            "",
+            ".",
+            nil
+          ],
+          do: assert(Schema.validate_safe_path(path) == {:error, :unsafe_path}, inspect(path))
     end
   end
 

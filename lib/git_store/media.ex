@@ -4,7 +4,7 @@ defmodule GitStore.Media do
   in its git repository.
 
   A media collection is declared as a collection of `GitStore.Media`, in a
-  `GitStore.Schema.document/2` or `GitStore.Schema.repo/2` block:
+  `GitStore.Schema.Document.document/2` or `GitStore.Schema.Repo.repo/2` block:
 
       repo "ship" do
         document(:meta, Ship.Meta)
@@ -34,9 +34,9 @@ defmodule GitStore.Media do
   rolls them back as it does documents.
 
   Paths are relative to the collection's directory, and may hold directories
-  (`"2026/cape.jpg"`). A path that is not relative, or has a `..` or a `.git`
-  segment, is `{:error, :unsafe_path}`, and so is a collection directory with
-  a `.git` segment.
+  (`"2026/cape.jpg"`). They are assumed safe: check one from a user with
+  `GitStore.Schema.validate_safe_path/1` (see
+  [Path safety](GitStore.Schema.html#module-path-safety)).
 
   Every function raises `ArgumentError` on an unknown collection, one that is
   not a media collection, or an invalid option.
@@ -44,6 +44,7 @@ defmodule GitStore.Media do
   import GitStore.Utils
 
   alias GitStore.Adapter
+  alias GitStore.Container
   alias GitStore.Schema
 
   @enforce_keys [:path, :full_path, :content_type, :size]
@@ -66,7 +67,7 @@ defmodule GitStore.Media do
   @typedoc "A document struct, or a repo module."
   @type parent :: Ecto.Schema.t() | module()
 
-  @type error :: :unsafe_path | File.posix()
+  @type error :: File.posix()
 
   @type prefix_opt :: {:prefix, String.t() | nil}
 
@@ -96,9 +97,10 @@ defmodule GitStore.Media do
   def list(repo, parent, name, opts \\ []) do
     opts = list_opts!(opts, parent)
 
-    with {:ok, dir} <- medias_dir(parent, name),
-         root = root(repo, opts.prefix),
-         {:ok, paths} <- walk(Path.join(root, dir), "") do
+    dir = medias_dir(parent, name)
+    root = root(repo, opts.prefix)
+
+    with {:ok, paths} <- walk(Path.join(root, dir), "") do
       {:ok,
        paths
        |> page(opts)
@@ -122,11 +124,9 @@ defmodule GitStore.Media do
   @spec get(module(), parent(), atom(), Path.t(), [prefix_opt()]) ::
           {:ok, t()} | {:error, error()}
   def get(repo, parent, name, path, opts \\ []) do
-    opts = Keyword.validate!(opts, prefix: prefix(parent))
+    opts = Keyword.validate!(opts, prefix: Container.prefix(parent))
 
-    with {:ok, rel, path} <- rel(parent, name, path) do
-      media(path, Path.join(root(repo, opts[:prefix]), rel))
-    end
+    media(path, Path.join(root(repo, opts[:prefix]), rel(parent, name, path)))
   end
 
   @doc """
@@ -147,10 +147,11 @@ defmodule GitStore.Media do
   @spec put(module(), parent(), atom(), Path.t(), Path.t(), [put_opt()]) ::
           {:ok, t()} | {:error, error()}
   def put(repo, parent, name, path, source, opts \\ []) do
-    opts = Keyword.validate!(opts, [:message, prefix: prefix(parent), overwrite: false])
+    opts = Keyword.validate!(opts, [:message, prefix: Container.prefix(parent), overwrite: false])
 
-    with {:ok, rel, path} <- rel(parent, name, path),
-         :ok <- regular(source) do
+    rel = rel(parent, name, path)
+
+    with :ok <- regular(source) do
       transaction(repo, opts, &do_put(&1, rel, path, source, opts))
     end
   end
@@ -168,11 +169,10 @@ defmodule GitStore.Media do
   @spec delete(module(), parent(), atom(), Path.t(), [delete_opt()]) ::
           :ok | {:error, error()}
   def delete(repo, parent, name, path, opts \\ []) do
-    opts = Keyword.validate!(opts, [:message, prefix: prefix(parent)])
+    opts = Keyword.validate!(opts, [:message, prefix: Container.prefix(parent)])
 
-    with {:ok, rel, _path} <- rel(parent, name, path) do
-      transaction(repo, opts, &do_delete(&1, rel, opts))
-    end
+    rel = rel(parent, name, path)
+    transaction(repo, opts, &do_delete(&1, rel, opts))
   end
 
   @doc """
@@ -263,39 +263,17 @@ defmodule GitStore.Media do
     end
   end
 
-  # The file's path in the repository, and in the collection's directory.
-  defp rel(parent, name, path) do
-    with {:ok, dir} <- medias_dir(parent, name),
-         {:ok, path} <- safe(path) do
-      {:ok, Path.join(dir, path), path}
-    end
-  end
+  # The file's path in the repository.
+  defp rel(parent, name, path), do: Path.join(medias_dir(parent, name), path)
 
   defp medias_dir(parent, name) do
-    module = parent_module(parent)
+    module = Container.module(parent)
 
     unless collection?(module, name),
       do: raise(ArgumentError, "#{inspect(module)} has no media collection #{inspect(name)}")
 
-    with {:ok, dir} <- Schema.collection_dir(parent, name), do: safe(dir)
+    Schema.collection_dir(parent, name)
   end
-
-  defp parent_module(module) when is_atom(module), do: module
-  defp parent_module(%module{}), do: module
-
-  defp prefix(module) when is_atom(module), do: nil
-  defp prefix(struct), do: Ecto.get_meta(struct, :prefix)
-
-  defp safe(path) when is_binary(path) do
-    with {:ok, rel} when rel not in ["", "."] <- safe_relative(path),
-         false <- Enum.any?(Path.split(rel), &(String.downcase(&1) == ".git")) do
-      {:ok, rel}
-    else
-      _ -> {:error, :unsafe_path}
-    end
-  end
-
-  defp safe(_path), do: {:error, :unsafe_path}
 
   defp regular(source) do
     case File.stat(source) do
@@ -326,7 +304,7 @@ defmodule GitStore.Media do
   defp list_opts!(opts, parent) do
     opts =
       opts
-      |> Keyword.validate!(prefix: prefix(parent), order: :asc, offset: 0, limit: nil)
+      |> Keyword.validate!(prefix: Container.prefix(parent), order: :asc, offset: 0, limit: nil)
       |> Map.new()
 
     case opts do
