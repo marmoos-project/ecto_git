@@ -43,6 +43,7 @@ defmodule GitStore.Adapter do
   @behaviour Ecto.Adapter.Transaction
 
   alias GitStore.Schema
+  alias GitStore.Schema.Document
 
   # `path` is the repository written to: `root` until `repository/2` selects
   # one.
@@ -443,7 +444,14 @@ defmodule GitStore.Adapter do
         ensure_repository!(meta)
         touch(meta, rel, opts[:message] || "insert #{rel}")
         {body, document} = pop_body(schema_meta, stored(fields), nil)
-        document = Map.put(document, "api_version", Schema.api_version(schema_meta.schema))
+
+        document =
+          Map.put(
+            document,
+            "api_version",
+            Document.api_version(schema_meta.schema)
+          )
+
         write!(meta, rel, encode!(codec, rel, document, body))
 
         {:ok, fields}

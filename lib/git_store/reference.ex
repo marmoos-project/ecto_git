@@ -11,7 +11,7 @@ defmodule GitStore.Reference do
   `file:///srv/ship`, a relative `../ship`... It casts from a `URI` or a
   string.
 
-  It is stored as a map naming the repo, `__git_repo__(:name)`, and the URI:
+  It is stored as a map naming the repo, `__git_schema__(:name)`, and the URI:
 
       ship:
         schema: ship
@@ -40,7 +40,7 @@ defmodule GitStore.Reference do
               "got: #{inspect(repo)}"
     end
 
-    %{repo: repo, name: repo.__git_repo__(:name)}
+    %{repo: repo, name: repo.__git_schema__(:name)}
   end
 
   @impl true

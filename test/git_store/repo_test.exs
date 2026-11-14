@@ -32,7 +32,7 @@ defmodule GitStore.RepoTest do
       assert Schema.repo?(Voyage)
       refute Schema.git?(Voyage)
       refute Schema.repo?(Trip)
-      assert Voyage.__git_repo__(:name) == "voyage"
+      assert Voyage.__git_schema__(:name) == "voyage"
       assert Schema.documents(Voyage) == %{meta: Trip}
       assert Schema.collections(Voyage) == %{logbook: LogEntry}
       assert Schema.documents(Trip) == %{}

@@ -220,7 +220,7 @@ defmodule GitStore.GitRepo do
     id =
       (origin.path || "") |> String.trim_trailing("/") |> Path.basename() |> Path.rootname(".git")
 
-    "#{repo_layout.__git_repo__(:name)}-#{id}"
+    "#{repo_layout.__git_schema__(:name)}-#{id}"
   end
 
   defp clone(origin, path, egit_opts) do

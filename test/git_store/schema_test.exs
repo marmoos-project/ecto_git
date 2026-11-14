@@ -66,7 +66,7 @@ defmodule GitStore.SchemaTest do
       assert Schema.git?(LogEntry)
       assert LogEntry.__git_schema__(:codec) == Markdown
       assert LogEntry.__git_schema__(:version) == 1
-      assert Schema.api_version(LogEntry) == 1
+      assert Schema.Document.api_version(LogEntry) == 1
     end
 
     test "takes the options of use" do
@@ -76,7 +76,7 @@ defmodule GitStore.SchemaTest do
     test "an Ecto schema has none" do
       refute Schema.git?(Typed.Item)
       refute Schema.git?(nil)
-      assert Schema.api_version(Typed.Item) == 1
+      assert Schema.Document.api_version(Typed.Item) == 1
     end
   end
 
