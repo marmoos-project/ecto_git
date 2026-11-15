@@ -78,7 +78,7 @@ defmodule GitStore.Schema do
   `dir: "media/photos"` in a log entry is `logbook/1/media/photos`.
 
   `collection_dir/2` gives it. The collection's documents have that
-  directory as their source: `GitStore.build/3` makes one, `GitStore.load/4`
+  directory as their source: `cast_parent/3` sets it, `GitStore.load/4`
   reads them, and `Repo.insert/2` writes one there. An update changing a
   document's primary key moves its collections along.
 
@@ -217,9 +217,9 @@ defmodule GitStore.Schema do
 
   @doc """
   Puts in `struct` the metadata of a document of the collection `name` of
-  `parent`, a document struct or a repo, as `GitStore.build/3` does: its
-  `:source` is the collection's directory (see `collection_dir/2`), its
-  `:prefix` the parent's, `nil` for a repo.
+  `parent`, a document struct or a repo: its `:source` is the collection's
+  directory (see `collection_dir/2`), its `:prefix` the parent's, `nil` for
+  a repo, so that `Repo.insert/2` writes it there.
 
   Raises `ArgumentError` on an unknown collection, a struct of another
   schema than the collection's, or a parent struct without its primary key.

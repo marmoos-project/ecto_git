@@ -260,6 +260,12 @@ defmodule GitStore.CollectionTest do
         Schema.cast_parent(%Person{}, :replies, %Note{id: "a"})
       end
     end
+
+    test "raises on an unknown collection" do
+      assert_raise ArgumentError, ~r/has no collection :nope/, fn ->
+        Schema.cast_parent(%Person{}, :nope, %Note{id: "a"})
+      end
+    end
   end
 
   describe "collection_dir/2" do
@@ -298,32 +304,10 @@ defmodule GitStore.CollectionTest do
       %{dir: dir}
     end
 
-    test "build/3 puts the document in the collection", %{dir: dir} do
-      note = GitStore.build(Voyage, :notes, id: "a", title: "A")
-      assert %Note{id: "a", title: "A"} = note
-      assert Ecto.get_meta(note, :source) == "notes"
-
-      replies = note |> Repo.insert!() |> GitStore.build(:replies, %{id: "r", text: "Hi"})
-      assert Ecto.get_meta(replies, :source) == "notes/a/replies"
-      Repo.insert!(replies)
-
-      assert File.read!(Path.join(dir, "notes/a/replies/r.md")) =~ "Hi"
-    end
-
-    test "build/3 keeps the parent's prefix, and raises on an unknown collection" do
-      note = Ecto.put_meta(%Note{id: "a"}, prefix: "p")
-      assert Ecto.get_meta(GitStore.build(note, :replies), :prefix) == "p"
-      assert Ecto.get_meta(GitStore.build(Voyage, :crew), :prefix) == nil
-
-      assert_raise ArgumentError, ~r/has no collection :nope/, fn ->
-        GitStore.build(note, :nope)
-      end
-    end
-
     test "a schema's members are in several collections", %{dir: dir} do
-      Repo.insert!(GitStore.build(Voyage, :crew, id: "pat", name: "Pat"))
-      Repo.insert!(GitStore.build(Boat, :crew, id: "pat", name: "Pat"), prefix: "b")
-      Repo.insert!(GitStore.build(%Note{id: "a"}, :readers, id: "pat", name: "Pat"))
+      Repo.insert!(Schema.cast_parent(%Person{id: "pat", name: "Pat"}, :crew, Voyage))
+      Repo.insert!(Schema.cast_parent(%Person{id: "pat", name: "Pat"}, :crew, Boat), prefix: "b")
+      Repo.insert!(Schema.cast_parent(%Person{id: "pat", name: "Pat"}, :readers, %Note{id: "a"}))
 
       assert File.exists?(Path.join(dir, "crew/pat.md"))
       assert File.exists?(Path.join(dir, "b/crew/pat.md"))
@@ -331,15 +315,15 @@ defmodule GitStore.CollectionTest do
     end
 
     test "a singleton's collections are named after its file", %{dir: dir} do
-      trip = Repo.insert!(GitStore.build(Voyage, :meta, title: "Out"))
-      Repo.insert!(GitStore.build(trip, :photos, id: "p", name: "Cape"))
+      trip = Repo.insert!(%Trip{title: "Out"})
+      Repo.insert!(Schema.cast_parent(%Person{id: "p", name: "Cape"}, :photos, trip))
 
       assert File.exists?(Path.join(dir, "meta.md"))
       assert File.exists?(Path.join(dir, "meta/photos/p.md"))
     end
 
     test "update and delete stay in the collection", %{dir: dir} do
-      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a", title: "A"))
+      note = Repo.insert!(Schema.cast_parent(%Note{id: "a", title: "A"}, :notes, Voyage))
       Repo.update!(change(note, title: "B"))
       assert GitStore.read(Repo, Note, "notes/a.md") |> elem(1) |> Map.get(:title) == "B"
 
@@ -348,7 +332,7 @@ defmodule GitStore.CollectionTest do
     end
 
     test "a unique constraint is named after the schema's source" do
-      note = GitStore.build(Voyage, :notes, id: "a")
+      note = Schema.cast_parent(%Note{id: "a"}, :notes, Voyage)
       Repo.insert!(note)
 
       assert {:error, changeset} =
@@ -375,15 +359,15 @@ defmodule GitStore.CollectionTest do
     end
 
     test "write/2 writes at the struct's source", %{dir: dir} do
-      reply = %Note{id: "a"} |> GitStore.build(:replies, id: "r", text: "Hi")
+      reply = Schema.cast_parent(%Reply{id: "r", text: "Hi"}, :replies, %Note{id: "a"})
       assert {:ok, "notes/a/replies/r.md"} = GitStore.write(Repo, reply)
       assert File.exists?(Path.join(dir, "notes/a/replies/r.md"))
     end
 
     test "changing the primary key moves the collections, in one commit", %{dir: dir} do
-      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a", title: "A"))
-      Repo.insert!(GitStore.build(note, :replies, id: "r1", text: "One"))
-      Repo.insert!(GitStore.build(note, :replies, id: "r2", text: "Two"))
+      note = Repo.insert!(Schema.cast_parent(%Note{id: "a", title: "A"}, :notes, Voyage))
+      Repo.insert!(Schema.cast_parent(%Reply{id: "r1", text: "One"}, :replies, note))
+      Repo.insert!(Schema.cast_parent(%Reply{id: "r2", text: "Two"}, :replies, note))
 
       Repo.update!(change(note, id: "b"), message: "rename")
 
@@ -399,8 +383,8 @@ defmodule GitStore.CollectionTest do
     end
 
     test "a moved collection's target holding files is a conflict", %{dir: dir} do
-      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a"))
-      Repo.insert!(GitStore.build(note, :replies, id: "r", text: "One"))
+      note = Repo.insert!(Schema.cast_parent(%Note{id: "a"}, :notes, Voyage))
+      Repo.insert!(Schema.cast_parent(%Reply{id: "r", text: "One"}, :replies, note))
       write(dir, "notes/b/replies/x.md", "taken")
 
       assert {:error, changeset} =
@@ -415,8 +399,8 @@ defmodule GitStore.CollectionTest do
     end
 
     test "a rollback puts the collections back", %{dir: dir} do
-      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a"))
-      Repo.insert!(GitStore.build(note, :replies, id: "r", text: "One"))
+      note = Repo.insert!(Schema.cast_parent(%Note{id: "a"}, :notes, Voyage))
+      Repo.insert!(Schema.cast_parent(%Reply{id: "r", text: "One"}, :replies, note))
 
       {:error, :undo} =
         Repo.transaction(fn ->
@@ -428,8 +412,8 @@ defmodule GitStore.CollectionTest do
     end
 
     test "delete does not cascade", %{dir: dir} do
-      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a"))
-      Repo.insert!(GitStore.build(note, :replies, id: "r", text: "One"))
+      note = Repo.insert!(Schema.cast_parent(%Note{id: "a"}, :notes, Voyage))
+      Repo.insert!(Schema.cast_parent(%Reply{id: "r", text: "One"}, :replies, note))
       Repo.delete!(note)
 
       assert files(dir, "notes") == ["notes/a/replies/r.md"]
@@ -534,10 +518,10 @@ defmodule GitStore.CollectionTest do
 
     setup %{tmp_dir: dir} do
       start_supervised!({Repo, path: dir})
-      note = Repo.insert!(GitStore.build(Voyage, :notes, id: "a", title: "A"))
-      reply = Repo.insert!(GitStore.build(note, :replies, id: "r", text: "Hi"))
-      Repo.insert!(GitStore.build(reply, :likes, id: "sam", name: "Sam"))
-      Repo.insert!(GitStore.build(note, :readers, id: "pat", name: "Pat"))
+      note = Repo.insert!(Schema.cast_parent(%Note{id: "a", title: "A"}, :notes, Voyage))
+      reply = Repo.insert!(Schema.cast_parent(%Reply{id: "r", text: "Hi"}, :replies, note))
+      Repo.insert!(Schema.cast_parent(%Person{id: "sam", name: "Sam"}, :likes, reply))
+      Repo.insert!(Schema.cast_parent(%Person{id: "pat", name: "Pat"}, :readers, note))
       %{note: note}
     end
 
@@ -557,7 +541,7 @@ defmodule GitStore.CollectionTest do
     end
 
     test "passes options to every load", %{note: note} do
-      Repo.insert!(GitStore.build(note, :readers, id: "sam", name: "Sam"))
+      Repo.insert!(Schema.cast_parent(%Person{id: "sam", name: "Sam"}, :readers, note))
 
       assert {:ok, %Note{readers: [%Person{name: "Sam"}]}} =
                GitStore.preload(Repo, note, :readers, order: :desc, limit: 1)

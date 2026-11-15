@@ -28,7 +28,7 @@ defmodule GitStore.Media do
   which defaults to a struct parent's prefix.
 
   `GitStore.load/4` and `GitStore.preload/4` read a media collection as
-  `list/4` does; `GitStore.build/3` raises on one.
+  `list/4` does; `GitStore.Schema.cast_parent/3` raises on one.
 
   Writes are commits, or part of the caller's `Repo.transaction/2`, which
   rolls them back as it does documents.

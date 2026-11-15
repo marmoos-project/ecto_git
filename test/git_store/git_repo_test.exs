@@ -3,7 +3,8 @@ defmodule GitStore.GitRepoTest do
 
   alias GitStore.GitRepo
   alias GitStore.GitRepo.Worker
-  alias GitStore.Test.{Trip, Voyage}
+  alias GitStore.Schema
+  alias GitStore.Test.{LogEntry, Trip, Voyage}
 
   defmodule Repo do
     use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter
@@ -174,7 +175,10 @@ defmodule GitStore.GitRepoTest do
 
     test "what the Ecto repo commits", %{origin: origin, uri: uri} do
       git_repo = checkout!(uri)
-      Repo.insert!(GitStore.build(Voyage, :logbook, message: "Cape"), prefix: "voyage-trip")
+
+      Repo.insert!(Schema.cast_parent(%LogEntry{message: "Cape"}, :logbook, Voyage),
+        prefix: "voyage-trip"
+      )
 
       assert :ok = GitRepo.push(git_repo, "origin")
       assert [_insert, "meta"] = log(origin, "main")

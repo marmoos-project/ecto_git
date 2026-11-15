@@ -139,37 +139,6 @@ defmodule GitStore do
   end
 
   @doc """
-  A struct in `parent`'s collection `name`, with `attrs`: its source is the
-  collection's directory and its prefix `parent`'s, so that `Repo.insert/2`
-  writes it there.
-
-  `parent` is a document struct, or a repo (see `GitStore.Schema.Repo.repo/2`),
-  which has no prefix: give one to `Repo.insert/2`. For a repo, `name` may
-  also be one of its singleton documents.
-
-  Raises `ArgumentError` on an unknown collection or document, or a media
-  collection (see `GitStore.Media`). The source is assumed safe: see
-  [Path safety](GitStore.Schema.html#module-path-safety).
-  """
-  @spec build(Ecto.Schema.t() | module(), atom(), map() | keyword()) :: Ecto.Schema.t()
-  def build(parent, name, attrs \\ %{}) do
-    module = Container.module(parent)
-
-    if Map.has_key?(Schema.documents(module), name) do
-      module |> document!(name) |> struct!(attrs)
-    else
-      case Collection.fetch!(parent, name) do
-        Media ->
-          raise ArgumentError,
-                "#{inspect(module)}.#{name} is a media collection: see GitStore.Media"
-
-        schema ->
-          schema |> struct!(attrs) |> Schema.cast_parent(name, parent)
-      end
-    end
-  end
-
-  @doc """
   Loads the collections `preloads` of `structs` with `load/4`, and puts
   them in their virtual fields, as `Repo.preload/3` does Ecto associations.
 

@@ -2,6 +2,7 @@ defmodule GitStore.MediaTest do
   use ExUnit.Case, async: true
 
   alias GitStore.Media
+  alias GitStore.Schema
 
   defmodule Repo do
     use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter
@@ -136,7 +137,7 @@ defmodule GitStore.MediaTest do
     end
 
     test "in a document's collection", %{source: source, repo_dir: repo_dir} do
-      entry = Repo.insert!(GitStore.build(Ship, :logbook, id: "1"), prefix: "b")
+      entry = Repo.insert!(Schema.cast_parent(%Entry{id: "1"}, :logbook, Ship), prefix: "b")
       {:ok, media} = Media.put(Repo, entry, :photos, "cape.jpg", source)
       assert media.path == "cape.jpg"
       assert media.full_path == Path.join(repo_dir, "logbook/1/photos/cape.jpg")
@@ -279,7 +280,7 @@ defmodule GitStore.MediaTest do
     end
 
     test "preloads nested in documents' collections", %{source: source} do
-      entry = Repo.insert!(GitStore.build(Ship, :logbook, id: "1"), prefix: "b")
+      entry = Repo.insert!(Schema.cast_parent(%Entry{id: "1"}, :logbook, Ship), prefix: "b")
       {:ok, media} = Media.put(Repo, entry, :photos, "cape.jpg", source)
 
       assert {:ok, [%Entry{id: "1", photos: [^media]}]} =
@@ -287,13 +288,9 @@ defmodule GitStore.MediaTest do
                |> then(fn {:ok, entries} -> GitStore.preload(Repo, entries, :photos) end)
     end
 
-    test "build/3 raises" do
-      assert_raise ArgumentError, ~r/media collection/, fn -> GitStore.build(Ship, :medias) end
-    end
-
     test "follow their document when its primary key changes", ctx do
       %{source: source, repo_dir: repo_dir} = ctx
-      entry = Repo.insert!(GitStore.build(Ship, :logbook, id: "1"), prefix: "b")
+      entry = Repo.insert!(Schema.cast_parent(%Entry{id: "1"}, :logbook, Ship), prefix: "b")
       {:ok, _} = Media.put(Repo, entry, :photos, "2026/cape.jpg", source)
 
       entry = Repo.update!(Ecto.Changeset.change(entry, id: "2"))

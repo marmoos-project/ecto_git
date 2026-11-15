@@ -101,8 +101,8 @@ defmodule GitStore.RepoTest do
       %{root: root}
     end
 
-    test "build/3 and get/4 write and read a singleton at the root", %{root: root} do
-      trip = GitStore.build(Voyage, :meta, name: "Out", description: "To the cape\n")
+    test "get/4 reads a singleton at the root", %{root: root} do
+      trip = %Trip{name: "Out", description: "To the cape\n"}
       assert %Trip{name: "Out"} = trip
 
       inserted = Repo.insert!(trip, prefix: "v")
@@ -122,15 +122,18 @@ defmodule GitStore.RepoTest do
     end
 
     test "a singleton is unique in its repository" do
-      Repo.insert!(GitStore.build(Voyage, :meta), prefix: "v")
+      Repo.insert!(%Trip{}, prefix: "v")
 
       assert_raise Ecto.ConstraintError, fn ->
-        Repo.insert!(GitStore.build(Voyage, :meta), prefix: "v")
+        Repo.insert!(%Trip{}, prefix: "v")
       end
     end
 
-    test "build/3 and load/4 of a repo's collection", %{root: root} do
-      entry = Repo.insert!(GitStore.build(Voyage, :logbook, message: "Cape"), prefix: "v")
+    test "load/4 of a repo's collection", %{root: root} do
+      entry =
+        Repo.insert!(Schema.cast_parent(%LogEntry{message: "Cape"}, :logbook, Voyage),
+          prefix: "v"
+        )
 
       assert File.exists?(Path.join(root, "v/logbook/#{entry.id}.md"))
 
