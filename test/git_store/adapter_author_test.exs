@@ -24,7 +24,11 @@ defmodule GitStore.AdapterAuthorTest do
     root = Path.join(dir, "repos")
     authored = Path.join(dir, "authored")
     start_supervised!({Repo, path: root, flat: true})
-    start_supervised!({AuthoredRepo, path: authored, flat: true, author: {"Default", "default@example.org"}})
+
+    start_supervised!(
+      {AuthoredRepo, path: authored, flat: true, author: {"Default", "default@example.org"}}
+    )
+
     %{root: root, authored: authored}
   end
 
@@ -43,7 +47,10 @@ defmodule GitStore.AdapterAuthorTest do
     AuthoredRepo.insert!(%Note{id: "a"}, prefix: "r")
     AuthoredRepo.insert!(%Note{id: "b"}, prefix: "r", author: {"Anne", "anne@example.org"})
 
-    assert authors(Path.join(authored, "r")) == ["Anne <anne@example.org>", "Default <default@example.org>"]
+    assert authors(Path.join(authored, "r")) == [
+             "Anne <anne@example.org>",
+             "Default <default@example.org>"
+           ]
   end
 
   test "a transaction commits with its own author", %{root: root} do
