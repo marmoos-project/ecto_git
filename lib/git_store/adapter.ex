@@ -10,6 +10,16 @@ defmodule GitStore.Adapter do
   Each write outside of a transaction is a commit. `:message`, an option of
   the write or of `Repo.transaction/2`, gives its message.
 
+  ## Author
+
+  A commit is signed with the git config's `user.name` and `user.email`,
+  which a device may not have (Android has no `HOME`, so no global config).
+  `:author`, `{name, email}`, both non-empty (git needs both), gives them: an option of
+  the repo config, the default, or of a write or `Repo.transaction/2`. Before
+  a commit, it is written to the repository's local config. A write in a
+  transaction commits with the transaction's author. Without one, the git
+  config's is used.
+
   A document is at the path its codec gives from its source, the struct's
   `__meta__.source`, and its primary key (see `GitStore.Schema`).
 
@@ -48,7 +58,13 @@ defmodule GitStore.Adapter do
 
   # `path` is the repository written to: `root` until `repository/2` selects
   # one.
-  @type adapter_meta :: %{path: Path.t(), root: Path.t(), flat: boolean()}
+  @type author :: {String.t(), String.t()}
+  @type adapter_meta :: %{
+          path: Path.t(),
+          root: Path.t(),
+          flat: boolean(),
+          author: author() | nil
+        }
   @type storage_opt :: {:path, Path.t()} | {:flat, boolean()}
 
   # Ecto.Repo calls prepare_transaction/2 from its transaction functions but
@@ -122,7 +138,7 @@ defmodule GitStore.Adapter do
       start: {GitStore.Adapter.Keeper, :start_link, [path, flat]}
     }
 
-    {:ok, spec, %{path: path, root: path, flat: flat}}
+    {:ok, spec, %{path: path, root: path, flat: flat, author: author!(config)}}
   end
 
   @doc """
@@ -229,7 +245,7 @@ defmodule GitStore.Adapter do
   def insert(meta, schema_meta, fields, on_conflict, returning, opts) do
     meta = repository(meta, schema_meta.prefix)
 
-    in_commit(meta, fn ->
+    in_commit(meta, opts, fn ->
       case put_new(meta, schema_meta, fields, on_conflict, opts) do
         {:ok, fields} -> {:ok, returned(fields, returning)}
         :nothing -> {:ok, []}
@@ -242,7 +258,7 @@ defmodule GitStore.Adapter do
   def update(meta, schema_meta, fields, filters, returning, opts) do
     meta = repository(meta, schema_meta.prefix)
 
-    in_commit(meta, fn ->
+    in_commit(meta, opts, fn ->
       codec = codec!(schema_meta)
       rel = relative_path(meta, schema_meta, filters)
 
@@ -267,7 +283,7 @@ defmodule GitStore.Adapter do
   def delete(meta, schema_meta, filters, returning, opts) do
     meta = repository(meta, schema_meta.prefix)
 
-    in_commit(meta, fn ->
+    in_commit(meta, opts, fn ->
       codec = codec!(schema_meta)
       rel = relative_path(meta, schema_meta, filters)
 
@@ -390,8 +406,8 @@ defmodule GitStore.Adapter do
 
   # Ecto only wraps a write in a transaction if it has embeds or assocs to
   # write: this is the commit of the others.
-  defp in_commit(meta, fun) do
-    {:ok, result} = transaction(meta, [], fun)
+  defp in_commit(meta, opts \\ [], fun) do
+    {:ok, result} = transaction(meta, Keyword.take(opts, [:author]), fun)
     result
   end
 
@@ -692,6 +708,21 @@ defmodule GitStore.Adapter do
     end
   end
 
+  defp author!(opts) do
+    case Keyword.get(opts, :author) do
+      nil ->
+        nil
+
+      {name, email} = author
+      when is_binary(name) and name != "" and is_binary(email) and email != "" ->
+        author
+
+      other ->
+        raise ArgumentError,
+              ":author must be {name, email}, both non-empty strings, got: #{inspect(other)}"
+    end
+  end
+
   defp git_dir?(path), do: File.dir?(Path.join(path, ".git"))
 
   # A repository selected by a prefix is created by its first insert.
@@ -744,8 +775,17 @@ defmodule GitStore.Adapter do
   defp commit!(meta, %{touched: touched, messages: messages}, opts) do
     if MapSet.size(touched) > 0 do
       message = opts[:message] || messages |> Enum.reverse() |> Enum.uniq() |> Enum.join("\n")
+      sign!(meta, author!(opts) || meta.author)
       git!(meta, :commit, [message])
     end
+  end
+
+  # egit commits with the config's signature only: the author goes there.
+  defp sign!(_meta, nil), do: :ok
+
+  defp sign!(meta, {name, email}) do
+    git!(meta, :config_set, ["user.name", name])
+    git!(meta, :config_set, ["user.email", email])
   end
 
   defp git!(meta, fun, args) do
