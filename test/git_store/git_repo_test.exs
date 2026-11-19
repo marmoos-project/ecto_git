@@ -233,6 +233,69 @@ defmodule GitStore.GitRepoTest do
     end
   end
 
+  describe "over HTTP" do
+    # The origin, served by git http-backend; its update hook refuses a
+    # commit on main whose subject says "forbidden".
+    setup %{origin: origin} do
+      git!(origin, ["config", "http.receivepack", "true"])
+      hook = Path.join([origin, "hooks", "update"])
+
+      File.write!(hook, """
+      #!/bin/sh
+      if [ "$1" = refs/heads/main ] && git log -1 --format=%s "$3" | grep -q forbidden; then
+        echo "main is read-only" >&2
+        exit 1
+      fi
+      """)
+
+      File.chmod!(hook, 0o755)
+
+      port = GitStore.Test.GitHttpServer.start(Path.dirname(origin))
+      %{http: URI.new!("http://127.0.0.1:#{port}/trip.git")}
+    end
+
+    @headers ["Authorization: Bearer t0ken"]
+
+    # The headers of every request received so far.
+    defp requests(acc \\ []) do
+      receive do
+        {:git_http, _method, _path, headers} -> requests([headers | acc])
+      after
+        0 -> Enum.reverse(acc)
+      end
+    end
+
+    test "checkout/4, pull/3 and push/3 send the headers", %{http: http, origin: origin} do
+      {:ok, git_repo} =
+        http |> GitRepo.init() |> GitRepo.checkout(Repo, Voyage, headers: @headers)
+
+      assert :ok = GitRepo.pull(git_repo, nil, headers: @headers)
+      commit!(git_repo.path, "a.md", "a", "a")
+      assert :ok = GitRepo.push(git_repo, nil, headers: @headers)
+
+      assert log(origin, "main") == ["a", "meta"]
+      assert [_ | _] = requests = requests()
+      assert Enum.all?(requests, &(&1["authorization"] == "Bearer t0ken"))
+    end
+
+    test "without :headers, none is sent", %{http: http} do
+      {:ok, _git_repo} = http |> GitRepo.init() |> GitRepo.checkout(Repo, Voyage)
+      assert Enum.all?(requests(), &(not Map.has_key?(&1, "authorization")))
+    end
+
+    test "a push the server refuses: each ref, its reason, the remote lines",
+         %{http: http, origin: origin} do
+      {:ok, git_repo} = http |> GitRepo.init() |> GitRepo.checkout(Repo, Voyage)
+      commit!(git_repo.path, "a.md", "a", "forbidden")
+
+      assert {:error, {:rejected, [{"refs/heads/main", "hook declined"}], messages}} =
+               GitRepo.push(git_repo)
+
+      assert "main is read-only" in messages
+      assert log(origin, "main") == ["meta"]
+    end
+  end
+
   describe "Worker" do
     test "start/2 and await/2" do
       ref = Worker.start(fn -> :done end)

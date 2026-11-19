@@ -39,10 +39,21 @@ defmodule GitStore.GitRepo do
     * `:timeout` - in ms, defaults to `60_000`: the operation is stopped, and
       the result is `{:error, :timeout}`
     * `:credentials` - egit's, see `Egit`
+    * `:headers` - extra HTTP headers, `["Name: value"]`, sent on every
+      request of the operation: `["Authorization: Bearer " <> token]` for a
+      server that takes a bearer token
 
   egit's `:deferred` (the host was unreachable while the app was in the
   background) is `{:error, :deferred}`: egit runs the operation again when
   the app is active, but nobody waits for it then.
+
+  ## A refused push
+
+  A push the server refuses, for any of its refs, is `{:error, {:rejected,
+  refs, messages}}`: each refused ref with the server's reason
+  (`{"refs/heads/main", "pre-receive hook declined"}`), and the lines the
+  server sent the client (what `git push` shows as `remote:`, e.g. a hook's
+  explanation).
 
   ## Pull
 
@@ -64,7 +75,7 @@ defmodule GitStore.GitRepo do
           branches: %{String.t() => String.t()}
         }
 
-  @type opt :: {:timeout, timeout()} | {:credentials, map()}
+  @type opt :: {:timeout, timeout()} | {:credentials, map()} | {:headers, [String.t()]}
 
   @type error ::
           :timeout
@@ -74,6 +85,7 @@ defmodule GitStore.GitRepo do
           | :diverged
           | {:conflict, [String.t()]}
           | {:no_remote, String.t()}
+          | {:rejected, [{ref :: String.t(), reason :: String.t()}], messages :: [String.t()]}
           | term()
 
   @timeout 60_000
@@ -232,7 +244,8 @@ defmodule GitStore.GitRepo do
 
   @doc """
   Pushes the current branch to `remote`: the one the branch tracks when
-  `nil`, else `"origin"`.
+  `nil`, else `"origin"`. Refused by the server: `{:error, {:rejected, refs,
+  messages}}`, see [A refused push](#module-a-refused-push).
   """
   @spec push(t(), String.t() | nil, [opt()]) :: :ok | {:error, error()}
   def push(git_repo, remote \\ nil, opts \\ [])
@@ -381,8 +394,14 @@ defmodule GitStore.GitRepo do
   end
 
   defp opts!(opts) do
-    opts = Keyword.validate!(opts, timeout: @timeout, credentials: nil)
-    egit_opts = if opts[:credentials], do: %{credentials: opts[:credentials]}, else: %{}
+    opts = Keyword.validate!(opts, timeout: @timeout, credentials: nil, headers: [])
+
+    egit_opts =
+      opts
+      |> Keyword.take([:credentials, :headers])
+      |> Enum.reject(fn {_key, value} -> value in [nil, []] end)
+      |> Map.new()
+
     {opts[:timeout], egit_opts}
   end
 
