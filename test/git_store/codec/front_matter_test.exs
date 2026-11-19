@@ -38,6 +38,14 @@ defmodule GitStore.Codec.FrontMatterTest do
                matter |> FrontMatter.encode("Body\n") |> FrontMatter.decode()
     end
 
+    test "a nil body round-trips; an empty one comes back nil" do
+      assert {:ok, %{"name" => "Sloop"}, nil} =
+               %{name: "Sloop"} |> FrontMatter.encode() |> FrontMatter.decode()
+
+      assert {:ok, %{"name" => "Sloop"}, nil} =
+               %{name: "Sloop"} |> FrontMatter.encode("") |> FrontMatter.decode()
+    end
+
     test "keeps the body as is" do
       assert {:ok, %{"a" => 1}, "line\n---\nmore"} =
                FrontMatter.decode("---\na: 1\n---\nline\n---\nmore")

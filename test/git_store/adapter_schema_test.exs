@@ -182,7 +182,7 @@ defmodule GitStore.AdapterSchemaTest do
       assert %Generated{id: id} = Repo.insert!(%Generated{title: "One"})
 
       assert {:ok, _} = Ecto.UUID.cast(id)
-      assert {%{"id" => ^id, "title" => "One"}, ""} = document(dir, "generated/#{id}.md")
+      assert {%{"id" => ^id, "title" => "One"}, nil} = document(dir, "generated/#{id}.md")
     end
 
     test "without a primary key, is refused", %{dir: dir} do

@@ -48,7 +48,7 @@ defmodule GitStore.AdapterTest do
   defp round_trip(struct) do
     %schema{} = struct
 
-    {:ok, matter, ""} =
+    {:ok, matter, nil} =
       for field <- schema.__schema__(:fields), into: %{} do
         type = schema.__schema__(:type, field)
         {:ok, value} = Ecto.Type.adapter_dump(Adapter, type, Map.fetch!(struct, field))

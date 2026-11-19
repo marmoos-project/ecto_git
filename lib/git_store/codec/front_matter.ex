@@ -26,12 +26,15 @@ defmodule GitStore.Codec.FrontMatter do
   @doc """
   Decodes a document into its front matter, with string keys, and its body.
 
-  Dates and times come back as strings.
+  Dates and times come back as strings. An empty body comes back as `nil`,
+  as `encode/2` writes a `nil` body: a document without a body round-trips.
   """
-  @spec decode(String.t()) :: {:ok, map(), String.t()} | {:error, error()}
+  @spec decode(String.t()) :: {:ok, map(), String.t() | nil} | {:error, error()}
   def decode(string) do
     with [_, yaml, body] <- Regex.run(@front_matter, string),
          {:ok, matter} <- YamlElixir.read_from_string(yaml) do
+      body = if body == "", do: nil, else: body
+
       case matter do
         matter when is_map(matter) -> {:ok, matter, body}
         # A front matter block with nothing in it.

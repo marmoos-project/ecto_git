@@ -246,7 +246,7 @@ defmodule GitStore.SchemaTest do
         item: %Typed.Item{id: "i", amount: Decimal.new("2.5")}
       }
 
-      assert {:ok, document, ""} = typed |> Schema.dump() |> FrontMatter.decode()
+      assert {:ok, document, nil} = typed |> Schema.dump() |> FrontMatter.decode()
 
       assert %{
                "amount" => "1.50",
