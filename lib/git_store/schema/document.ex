@@ -68,6 +68,9 @@ defmodule GitStore.Schema.Document do
   def __singleton_key__, do: @singleton
 
   @doc false
+  # One clause per key of `__git_schema__/1`, each a literal: credo counts
+  # them as branches.
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   defmacro __before_compile__(_env) do
     quote do
       @doc false
@@ -75,6 +78,7 @@ defmodule GitStore.Schema.Document do
       def __git_schema__(:body), do: @__git_body__
       def __git_schema__(:collections), do: Map.new(@__git_collections__)
       def __git_schema__(:collection_dirs), do: Map.new(@__git_collection_dirs__)
+      def __git_schema__(:lfs_thresholds), do: Map.new(@__git_lfs_thresholds__)
       def __git_schema__(:documents), do: %{}
       def __git_schema__(:codec), do: @__git_codec__
       def __git_schema__(:version), do: @__git_version__

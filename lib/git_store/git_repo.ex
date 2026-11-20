@@ -45,7 +45,10 @@ defmodule GitStore.GitRepo do
     * `:credentials` - egit's, see `Egit`
     * `:headers` - extra HTTP headers, `["Name: value"]`, sent on every
       request of the operation: `["Authorization: Bearer " <> token]` for a
-      server that takes a bearer token
+      server that takes a bearer token. They authenticate the LFS transfer
+      too.
+    * `:lfs_transfer` - how `push/3` uploads LFS objects, a
+      `GitStore.LFS.Transfer` (see there)
 
   egit's `:deferred` (the host was unreachable while the app was in the
   background) is `{:error, :deferred}`: egit runs the operation again when
@@ -79,7 +82,11 @@ defmodule GitStore.GitRepo do
           branches: %{String.t() => String.t()}
         }
 
-  @type opt :: {:timeout, timeout()} | {:credentials, map()} | {:headers, [String.t()]}
+  @type opt ::
+          {:timeout, timeout()}
+          | {:credentials, map()}
+          | {:headers, [String.t()]}
+          | {:lfs_transfer, GitStore.LFS.Transfer.t() | nil}
 
   @type error ::
           :timeout
@@ -257,6 +264,10 @@ defmodule GitStore.GitRepo do
   Pushes the current branch to `remote`: the one the branch tracks when
   `nil`, else `"origin"`. Refused by the server: `{:error, {:rejected, refs,
   messages}}`, see [A refused push](#module-a-refused-push).
+
+  First, the content of the LFS pointers that the pushed commits refer to
+  and the server lacks is uploaded (`GitStore.LFS.upload/6`): a failed
+  upload is `{:error, {:lfs_upload, oid, reason}}`, and nothing is pushed.
   """
   @spec push(t(), String.t() | nil, [opt()]) :: :ok | {:error, error()}
   def push(git_repo, remote \\ nil, opts \\ [])
@@ -265,12 +276,16 @@ defmodule GitStore.GitRepo do
 
   def push(%__MODULE__{path: path} = git_repo, remote, opts) do
     {timeout, egit_opts} = opts!(opts)
+    lfs_opts = [headers: opts[:headers] || [], lfs_transfer: opts[:lfs_transfer]]
 
     with {:ok, branch} <- current_branch(path),
          {:ok, remote} <- remote(git_repo, branch, remote) do
+      url = URI.to_string(Map.fetch!(git_repo.remotes, remote))
+
       Worker.run(
         fn ->
-          with {:ok, repo} <- Egit.open(path) do
+          with {:ok, repo} <- Egit.open(path),
+               :ok <- GitStore.LFS.upload(repo, path, url, branch, remote, lfs_opts) do
             Worker.network(repo, :push, [remote, ["refs/heads/#{branch}"], egit_opts])
           end
         end,
@@ -405,7 +420,8 @@ defmodule GitStore.GitRepo do
   end
 
   defp opts!(opts) do
-    opts = Keyword.validate!(opts, timeout: @timeout, credentials: nil, headers: [])
+    opts =
+      Keyword.validate!(opts, timeout: @timeout, credentials: nil, headers: [], lfs_transfer: nil)
 
     egit_opts =
       opts

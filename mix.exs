@@ -31,6 +31,9 @@ defmodule GitStore.MixProject do
       {:yaml_elixir, "~> 2.12"},
       {:ymlr, "~> 5.1"},
       {:mime, "~> 2.0"},
+      # The default LFS transfer (GitStore.LFS.Transfer.Req): optional, an app
+      # may give its own.
+      {:req, "~> 0.5", optional: true},
       {:stream_data, "~> 1.2", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]

@@ -40,28 +40,59 @@ defmodule GitStore.Media do
 
   Every function raises `ArgumentError` on an unknown collection, one that is
   not a media collection, or an invalid option.
+
+  ## Large medias: LFS pointers
+
+  A media collection may declare a threshold,
+  `collection(:medias, GitStore.Media, lfs_threshold: 512 * 1024)`. From that
+  size, `put/6` does not commit the file: it commits a standard git LFS
+  pointer at its path (`GitStore.LFS.Pointer`), and keeps the content in the
+  repository's LFS cache (`GitStore.LFS`), marked pending upload. It works
+  offline. Smaller medias, and every media of a collection without a
+  threshold, are plain files, as before: a repository written before keeps
+  working, and readers do not care which form a media is in.
+
+  `list/4` and `get/5` read a pointer as its media: `size` is the
+  pointer's, `content_type` comes from the name, `lfs` is `%{oid: oid}`, and
+  `full_path` is the cached content when it is there, `nil` when it is not.
+  `fetch/3` downloads a missing one, through the LFS batch API of the
+  repository's remote: screens call it when they show a media.
+
+  `GitStore.GitRepo.push/3` uploads, first, the content of every pointer the
+  pushed commits refer to and the server lacks: a push never leaves the
+  server pointing at nothing, and a failed upload stops it.
+  `GitStore.LFS.prune/2` evicts cached content, least recently used first,
+  but never what is pending or not pushed yet.
   """
   import GitStore.Utils
 
   alias GitStore.Adapter
   alias GitStore.Container
+  alias GitStore.GitRepo
+  alias GitStore.GitRepo.Worker
+  alias GitStore.LFS
+  alias GitStore.LFS.Pointer
   alias GitStore.Schema
 
   @enforce_keys [:path, :full_path, :content_type, :size]
-  defstruct @enforce_keys
+  defstruct @enforce_keys ++ [lfs: nil]
 
   @typedoc """
     * `path` - relative to the collection's directory
-    * `full_path` - the absolute path of the file
+    * `full_path` - the absolute path of the file, or of its cached content
+      for an LFS pointer: `nil` while it is not cached (see `fetch/3`)
     * `content_type` - the MIME type, from the file's extension,
       `application/octet-stream` if it is unknown
-    * `size` - in bytes
+    * `size` - in bytes, of the content
+    * `lfs` - `%{oid: oid}` for a media stored as an LFS pointer, `nil` for
+      a plain file
   """
   @type t :: %__MODULE__{
           path: Path.t(),
-          full_path: Path.t(),
+          full_path: Path.t() | nil,
           content_type: String.t(),
-          size: non_neg_integer()
+          size: non_neg_integer(),
+          lfs: %{oid: String.t()} | nil
         }
 
   @typedoc "A document struct, or a repo module."
@@ -104,7 +135,7 @@ defmodule GitStore.Media do
       {:ok,
        paths
        |> page(opts)
-       |> Enum.map(&media(&1, Path.join([root, dir, &1])))
+       |> Enum.map(&media(&1, Path.join([root, dir, &1]), root))
        |> Enum.flat_map(fn
          {:ok, media} -> [media]
          # Removed meanwhile.
@@ -126,12 +157,16 @@ defmodule GitStore.Media do
   def get(repo, parent, name, path, opts \\ []) do
     opts = Keyword.validate!(opts, prefix: Container.prefix(parent))
 
-    media(path, Path.join(root(repo, opts[:prefix]), rel(parent, name, path)))
+    root = root(repo, opts[:prefix])
+    media(path, Path.join(root, rel(parent, name, path)), root)
   end
 
   @doc """
   Copies the local file `source` to `path` in `parent`'s collection `name`,
-  and commits it. The content is not read in memory.
+  and commits it. The content is not read in memory. From the collection's
+  `:lfs_threshold`, the commit holds an LFS pointer instead, and the content
+  goes to the repository's LFS cache (see
+  [Large medias](#module-large-medias-lfs-pointers)).
 
   Options:
 
@@ -150,11 +185,67 @@ defmodule GitStore.Media do
     opts = Keyword.validate!(opts, [:message, prefix: Container.prefix(parent), overwrite: false])
 
     rel = rel(parent, name, path)
+    threshold = lfs_threshold(Container.module(parent), name)
 
-    with :ok <- regular(source) do
-      transaction(repo, opts, &do_put(&1, rel, path, source, opts))
+    with {:ok, size} <- regular(source) do
+      lfs? = threshold != nil and size >= threshold
+      transaction(repo, opts, &do_put(&1, rel, path, source, lfs?, opts))
     end
   end
+
+  @doc """
+  `media`, with its content in the cache of `git_repo` (the checked-out
+  repository it is in): a plain file, or a pointer whose content is cached,
+  as it is; else the content downloaded through the LFS batch API of the
+  remote, checked against the pointer's SHA-256 and size, and cached. Its
+  `full_path` is then set.
+
+  Options:
+
+    * `:remote` - defaults to `"origin"`
+    * `:headers` - the HTTP headers, as for git (`GitStore.GitRepo`): the
+      git token authenticates the transfer too
+    * `:timeout` - in ms, defaults to `60_000`
+    * `:lfs_transfer` - a `GitStore.LFS.Transfer`, see there
+  """
+  @spec fetch(GitRepo.t(), t(), keyword()) :: {:ok, t()} | {:error, term()}
+  def fetch(git_repo, media, opts \\ [])
+
+  def fetch(_git_repo, %__MODULE__{lfs: nil} = media, _opts), do: {:ok, media}
+
+  def fetch(%GitRepo{path: nil}, _media, _opts), do: {:error, :not_checked_out}
+
+  def fetch(%GitRepo{path: root} = git_repo, %__MODULE__{lfs: %{oid: oid}} = media, opts) do
+    opts =
+      Keyword.validate!(opts, remote: "origin", headers: [], timeout: 60_000, lfs_transfer: nil)
+
+    cache = LFS.cache_path(root, oid)
+
+    cond do
+      File.regular?(cache) ->
+        LFS.touch(root, oid)
+        {:ok, %{media | full_path: cache}}
+
+      url = git_repo.remotes[opts[:remote]] ->
+        Worker.run(
+          fn ->
+            with {:ok, path} <- LFS.download(root, URI.to_string(url), oid, media.size, opts),
+                 do: {:ok, %{media | full_path: path}}
+          end,
+          opts[:timeout]
+        )
+
+      true ->
+        {:error, {:not_found, opts[:remote]}}
+    end
+  end
+
+  @doc """
+  The `:lfs_threshold` of the media collection `name` of `module`, a
+  document schema or a repo: `nil` when its medias are all plain files.
+  """
+  @spec lfs_threshold(module(), atom()) :: pos_integer() | nil
+  def lfs_threshold(module, name), do: Map.get(module.__git_schema__(:lfs_thresholds), name)
 
   @doc """
   Removes the media at `path` in `parent`'s collection `name`, and commits it.
@@ -185,7 +276,7 @@ defmodule GitStore.Media do
   ###
   ### Priv
   ###
-  defp do_put(meta, rel, path, source, opts) do
+  defp do_put(meta, rel, path, source, lfs?, opts) do
     full_path = Path.join(meta.path, rel)
     exists? = File.exists?(full_path)
 
@@ -193,8 +284,25 @@ defmodule GitStore.Media do
       {:error, :eexist}
     else
       message = opts[:message] || "#{if exists?, do: "update", else: "add"} #{rel}"
-      Adapter.put_file!(meta, rel, source, message)
-      media(path, full_path)
+
+      if lfs?,
+        do: put_pointer!(meta, rel, source, message),
+        else: Adapter.put_file!(meta, rel, source, message)
+
+      media(path, full_path, meta.path)
+    end
+  end
+
+  # The content to the cache, its pointer to the commit.
+  defp put_pointer!(meta, rel, source, message) do
+    {:ok, %{oid: oid, size: size}} = LFS.store(meta.path, source)
+    pointer = Path.join(meta.path, ".git/lfs/tmp/#{oid}.pointer")
+    File.write!(pointer, Pointer.encode(oid, size))
+
+    try do
+      Adapter.put_file!(meta, rel, pointer, message)
+    after
+      File.rm(pointer)
     end
   end
 
@@ -211,22 +319,35 @@ defmodule GitStore.Media do
     end
   end
 
-  defp media(path, full_path) do
+  # The media at `full_path` in the repository at `root`: a plain file, or
+  # an LFS pointer, resolved to its cached content.
+  defp media(path, full_path, root) do
     case File.lstat(full_path) do
       {:ok, %File.Stat{type: :regular, size: size}} ->
-        {:ok,
-         %__MODULE__{
-           path: path,
-           full_path: full_path,
-           content_type: MIME.from_path(full_path),
-           size: size
-         }}
+        media = %__MODULE__{
+          path: path,
+          full_path: full_path,
+          content_type: MIME.from_path(full_path),
+          size: size
+        }
+
+        {:ok, if(Pointer.candidate?(size), do: resolve_pointer(media, root), else: media)}
 
       {:ok, _other} ->
         {:error, :enoent}
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp resolve_pointer(media, root) do
+    with {:ok, data} <- File.read(media.full_path),
+         {:ok, %{oid: oid, size: size}} <- Pointer.parse(data) do
+      cache = LFS.cache_path(root, oid)
+      %{media | full_path: if(File.regular?(cache), do: cache), size: size, lfs: %{oid: oid}}
+    else
+      _plain -> media
     end
   end
 
@@ -277,7 +398,7 @@ defmodule GitStore.Media do
 
   defp regular(source) do
     case File.stat(source) do
-      {:ok, %File.Stat{type: :regular}} -> :ok
+      {:ok, %File.Stat{type: :regular, size: size}} -> {:ok, size}
       {:ok, _other} -> {:error, :enoent}
       {:error, reason} -> {:error, reason}
     end

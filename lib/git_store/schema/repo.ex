@@ -31,6 +31,7 @@ defmodule GitStore.Schema.Repo do
       def __git_schema__(:documents), do: Map.new(@__git_documents__)
       def __git_schema__(:collections), do: Map.new(@__git_collections__)
       def __git_schema__(:collection_dirs), do: Map.new(@__git_collection_dirs__)
+      def __git_schema__(:lfs_thresholds), do: Map.new(@__git_lfs_thresholds__)
       def __git_schema__(:singleton), do: false
     end
   end

@@ -134,6 +134,7 @@ defmodule GitStore.Schema do
       @__git_codec__ unquote(codec)
       Module.register_attribute(__MODULE__, :__git_collections__, accumulate: true)
       Module.register_attribute(__MODULE__, :__git_collection_dirs__, accumulate: true)
+      Module.register_attribute(__MODULE__, :__git_lfs_thresholds__, accumulate: true)
       Module.register_attribute(__MODULE__, :__git_documents__, accumulate: true)
     end
   end

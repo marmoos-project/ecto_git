@@ -21,6 +21,10 @@ defmodule GitStore.Schema.Collection do
       segments (`"media/photos"`), and must be safe, as
       `GitStore.Schema.validate_safe_path/1` checks, at compile time. Two
       collections of a parent cannot share a directory.
+    * `:lfs_threshold` - a media collection only: the size in bytes from
+      which `GitStore.Media.put/6` commits a media as an LFS pointer, its
+      content kept in the repository's LFS cache (see `GitStore.Media`).
+      Without it, every media is a plain file.
   """
   defmacro collection(name, schema, opts \\ []) do
     quote bind_quoted: [name: name, related: schema, opts: opts, collection: __MODULE__] do
@@ -53,9 +57,32 @@ defmodule GitStore.Schema.Collection do
       end
 
     Schema.__declare__!(module, :__git_collections__, "collection/2", name, schema)
-    declare_dir!(module, name, Keyword.validate!(opts, [:dir])[:dir])
+    opts = Keyword.validate!(opts, [:dir, :lfs_threshold])
+    declare_dir!(module, name, opts[:dir])
+    declare_lfs_threshold!(module, name, schema, opts[:lfs_threshold])
     type
   end
+
+  defp declare_lfs_threshold!(_module, _name, _schema, nil), do: :ok
+
+  defp declare_lfs_threshold!(module, name, GitStore.Media, threshold)
+       when is_integer(threshold) and threshold > 0,
+       do: Module.put_attribute(module, :__git_lfs_thresholds__, {name, threshold})
+
+  defp declare_lfs_threshold!(_module, name, GitStore.Media, threshold),
+    do:
+      raise(
+        ArgumentError,
+        "collection/3 :lfs_threshold of #{inspect(name)} must be a positive integer, " <>
+          "got: #{inspect(threshold)}"
+      )
+
+  defp declare_lfs_threshold!(_module, name, _schema, _threshold),
+    do:
+      raise(
+        ArgumentError,
+        "collection/3 :lfs_threshold: #{inspect(name)} is not a media collection"
+      )
 
   # The collection's directory, `name` unless `:dir` gives one: unique among
   # the module's collections.
