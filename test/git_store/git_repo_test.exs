@@ -4,7 +4,7 @@ defmodule GitStore.GitRepoTest do
   alias GitStore.GitRepo
   alias GitStore.GitRepo.Worker
   alias GitStore.Schema
-  alias GitStore.Test.{LogEntry, Trip, Voyage}
+  alias GitStore.Test.{GitHttpServer, LogEntry, Trip, Voyage}
 
   defmodule Repo do
     use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter
@@ -57,7 +57,20 @@ defmodule GitStore.GitRepoTest do
   test "prefix/2 is the repo's name and the origin's last segment", %{uri: uri} do
     assert GitRepo.prefix(Voyage, uri) == "voyage-trip"
     assert GitRepo.prefix(Voyage, URI.new!("https://host/a/ship/")) == "voyage-ship"
+    assert GitRepo.prefix(Voyage, URI.new!("http://host/repos/1.git")) == "voyage-1"
     assert_raise ArgumentError, ~r/is not a repo/, fn -> GitRepo.prefix(Trip, uri) end
+  end
+
+  test "prefix/2 keeps a segment that is already the prefix" do
+    # A server naming its repositories by their prefix (marmoos_backend):
+    # the checkout has the prefix it was created with.
+    assert GitRepo.prefix(Voyage, URI.new!("https://host/git/voyage-1")) == "voyage-1"
+    assert GitRepo.prefix(Voyage, URI.new!("https://host/git/voyage-1.git/")) == "voyage-1"
+    # Another layout's name is not this one's prefix.
+    assert GitRepo.prefix(Voyage, URI.new!("https://host/git/ship-1")) == "voyage-ship-1"
+    # "voyage" alone, or "voyages-1", is an id.
+    assert GitRepo.prefix(Voyage, URI.new!("https://host/git/voyage")) == "voyage-voyage"
+    assert GitRepo.prefix(Voyage, URI.new!("https://host/git/voyages-1")) == "voyage-voyages-1"
   end
 
   describe "checkout/4" do
@@ -250,7 +263,7 @@ defmodule GitStore.GitRepoTest do
 
       File.chmod!(hook, 0o755)
 
-      port = GitStore.Test.GitHttpServer.start(Path.dirname(origin))
+      port = GitHttpServer.start(Path.dirname(origin))
       %{http: URI.new!("http://127.0.0.1:#{port}/trip.git")}
     end
 

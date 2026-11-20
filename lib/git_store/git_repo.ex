@@ -24,11 +24,15 @@ defmodule GitStore.GitRepo do
   ## Working tree
 
   `checkout/4` clones the `"origin"` remote into the Ecto repo's root, as
-  the repository `<repo name>-<id>`: `<repo name>` is the repo layout's
-  (`GitStore.Schema.Repo.repo/2`), `<id>` the last segment of origin's path,
-  without `.git`. That is also the prefix `GitStore.Adapter.repository/2`
+  the repository `<repo name>-<id>` (`prefix/2`): `<repo name>` is the repo
+  layout's (`GitStore.Schema.Repo.repo/2`), and the last segment of origin's
+  path, without `.git`, is either already `<repo name>-<id>` (a server
+  naming its repositories by their prefix, `https://host/git/voyage-<id>`)
+  or `<id>`. That is also the prefix `GitStore.Adapter.repository/2`
   selects, so its documents are then read and written with
-  `prefix: "<repo name>-<id>"`.
+  `prefix: "<repo name>-<id>"`, the same as where the repository was
+  created: a relative reference between two repositories (`../ship-<id>`)
+  resolves in either place.
 
   ## Synchronous
 
@@ -222,16 +226,23 @@ defmodule GitStore.GitRepo do
 
   @doc """
   The prefix `checkout/4` clones `origin` as, for `repo_layout`:
-  `<repo name>-<id>`.
+  `<repo name>-<id>`, from the last segment of origin's path, without
+  `.git`: that segment as is when it is already `<repo name>-<id>`, else
+  `<repo name>-<segment>`.
+
+      prefix(Voyage, URI.new!("https://host/git/voyage-1"))  #=> "voyage-1"
+      prefix(Voyage, URI.new!("https://host/repos/1.git"))   #=> "voyage-1"
   """
   @spec prefix(module(), URI.t()) :: String.t()
   def prefix(repo_layout, %URI{} = origin) do
     Schema.repo!(repo_layout)
 
-    id =
+    name = repo_layout.__git_schema__(:name)
+
+    segment =
       (origin.path || "") |> String.trim_trailing("/") |> Path.basename() |> Path.rootname(".git")
 
-    "#{repo_layout.__git_schema__(:name)}-#{id}"
+    if String.starts_with?(segment, name <> "-"), do: segment, else: "#{name}-#{segment}"
   end
 
   defp clone(origin, path, egit_opts) do
