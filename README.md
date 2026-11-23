@@ -49,6 +49,11 @@ cache, pending upload; an object the source has not cached is refused
 (`{:error, {:not_cached, paths}}`) before anything is written. An occupied
 target is `{:error, :exists}`, unless `replace: true`.
 
+A transaction commits its repositories in the order it first wrote to each,
+not atomically: if one commit fails, those before it keep theirs. A move
+between repositories writes the target first, so a failure leaves the
+document in both, never in neither.
+
 ## Installation
 
 If [available in Hex](https://hex.pm/docs/publish), the package can be installed

@@ -44,9 +44,12 @@ defmodule GitStore.Adapter do
   the repositories side by side, and a write without a prefix raises.
 
   A transaction holds the root's lock, whatever repositories it writes to, and
-  commits each of them at its end. Those commits are not atomic together: if
-  one fails, the repositories not yet committed are restored, the others keep
-  their commit.
+  commits each of them at its end, **in the order it first wrote to each**
+  (a nested transaction's writes count in the outer one's order). Those
+  commits are not atomic together: if one fails, the repositories before it
+  keep their commit, and it and those after it are restored. So write a copy
+  before removing the original: a failure then leaves both, never neither.
+  `GitStore.move/4` between repositories does.
   """
   @behaviour Ecto.Adapter
   @behaviour Ecto.Adapter.Schema
@@ -506,8 +509,9 @@ defmodule GitStore.Adapter do
 
   defp outer(meta, opts, fun) do
     ref = make_ref()
-    # repos: by path, the files written and the messages, in reverse order.
-    Process.put(key(meta), %{ref: ref, repos: %{}, rollback?: false})
+    # repos: by path, the files written and the messages, in reverse order;
+    # order: the paths, in the order they were first written to, reversed.
+    Process.put(key(meta), %{ref: ref, repos: %{}, order: [], rollback?: false})
 
     try do
       value = fun.()
@@ -551,6 +555,7 @@ defmodule GitStore.Adapter do
 
   defp touch(meta, rel, message) do
     state = Process.get(key(meta))
+    first? = not Map.has_key?(state.repos, meta.path)
     repo = Map.get(state.repos, meta.path, %{touched: MapSet.new(), messages: []})
 
     repo = %{
@@ -559,23 +564,30 @@ defmodule GitStore.Adapter do
         messages: [message | repo.messages]
     }
 
-    Process.put(key(meta), %{state | repos: Map.put(state.repos, meta.path, repo)})
+    order = if first?, do: [meta.path | state.order], else: state.order
+    Process.put(key(meta), %{state | repos: Map.put(state.repos, meta.path, repo), order: order})
   end
 
   # Each repository's commit or restore takes it out of the transaction: a
-  # failure in a later one restores only those left.
+  # failure in a later one restores only those left. Both go in the order
+  # the repositories were first written to.
   defp commit_all!(meta, opts) do
-    for {path, repo} <- Process.get(key(meta)).repos do
+    for {path, repo} <- in_order(meta) do
       commit!(%{meta | path: path}, repo, opts)
       forget(meta, path)
     end
   end
 
   defp restore_all!(meta) do
-    for {path, %{touched: touched}} <- Process.get(key(meta)).repos do
+    for {path, %{touched: touched}} <- in_order(meta) do
       restore!(%{meta | path: path}, touched)
       forget(meta, path)
     end
+  end
+
+  defp in_order(meta) do
+    %{repos: repos, order: order} = Process.get(key(meta))
+    for path <- Enum.reverse(order), repo = repos[path], repo != nil, do: {path, repo}
   end
 
   defp forget(meta, path) do

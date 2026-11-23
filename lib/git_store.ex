@@ -218,6 +218,11 @@ defmodule GitStore do
   (`GitStore.Media.fetch/3`). A rollback restores both repositories; an
   object already copied stays in the target's cache.
 
+  The target is written first, even when `replace: true` clears it, so it
+  is committed first (`GitStore.Adapter`, "Repositories"): if the source's
+  commit then fails, the document is in both, the source restored to its
+  `HEAD`; never in neither.
+
   A target that holds the document, or files in its directory, is
   `{:error, :exists}`, and nothing is written; with `replace: true`, they
   are removed first. A document that is not there is `{:error, :enoent}`.

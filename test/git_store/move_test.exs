@@ -253,6 +253,49 @@ defmodule GitStore.MoveTest do
       refute File.exists?(Path.join(ctx.root, "t"))
     end
 
+    test "when the source's commit fails, the target keeps the document: nothing is lost", ctx do
+      "ref: refs/heads/" <> branch =
+        ctx.ship |> Path.join(".git/HEAD") |> File.read!() |> String.trim()
+
+      File.write!(Path.join(ctx.ship, ".git/refs/heads/#{branch}.lock"), "")
+      before = contents(ctx.ship)
+      target = Path.join(ctx.root, "t")
+
+      assert_raise RuntimeError, ~r/git commit failed/, fn ->
+        GitStore.move(Repo, ctx.entry, {:prefix, "t"})
+      end
+
+      # The target was written first, so committed first.
+      assert contents(target) == before
+      assert commits(target) == 1
+      assert clean?(target)
+
+      # The source is restored to HEAD.
+      assert contents(ctx.ship) == before
+    end
+
+    test "with replace: true, the target is still written first", ctx do
+      Repo.insert!(%Other{id: "o", name: "keep"} |> GitStore.Schema.cast_parent(:others, Ship),
+        prefix: "t"
+      )
+
+      %Entry{id: "e1", title: "Old copy"}
+      |> GitStore.Schema.cast_parent(:logbook, Ship)
+      |> Repo.insert!(prefix: "t")
+
+      "ref: refs/heads/" <> branch =
+        ctx.ship |> Path.join(".git/HEAD") |> File.read!() |> String.trim()
+
+      File.write!(Path.join(ctx.ship, ".git/refs/heads/#{branch}.lock"), "")
+
+      assert_raise RuntimeError, ~r/git commit failed/, fn ->
+        GitStore.move(Repo, ctx.entry, {:prefix, "t"}, replace: true)
+      end
+
+      assert {:ok, [%Entry{title: "Rudder"}]} = GitStore.load(Repo, Ship, :logbook, prefix: "t")
+      assert {:ok, [%Entry{title: "Rudder"}]} = GitStore.load(Repo, Ship, :logbook, prefix: "s")
+    end
+
     test "in a transaction rolled back, both repositories are as they were", ctx do
       Repo.insert!(%Other{id: "o", name: "keep"} |> GitStore.Schema.cast_parent(:others, Ship),
         prefix: "t"

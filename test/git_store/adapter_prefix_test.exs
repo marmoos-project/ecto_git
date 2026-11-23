@@ -62,6 +62,17 @@ defmodule GitStore.AdapterPrefixTest do
 
   defp note(id, title \\ "Note"), do: %Note{id: id, title: title}
 
+  # Makes the next commit of the repository `dir` fail: its branch is locked.
+  defp lock!(dir) do
+    "ref: refs/heads/" <> branch = dir |> Path.join(".git/HEAD") |> File.read!() |> String.trim()
+    File.write!(Path.join(dir, ".git/refs/heads/#{branch}.lock"), "")
+  end
+
+  # Runs `fun` in a transaction whose commits fail at the locked repository.
+  defp failing(fun) do
+    assert_raise RuntimeError, ~r/git commit failed/, fn -> Repo.transaction(fun) end
+  end
+
   describe "flat root" do
     test "is a plain directory", %{root: root} do
       assert File.dir?(root)
@@ -151,6 +162,67 @@ defmodule GitStore.AdapterPrefixTest do
       assert subjects(Path.join(root, "b")) == ["Both"]
       assert clean?(Path.join(root, "a"))
       assert clean?(Path.join(root, "b"))
+    end
+
+    test "commits in the order it first wrote to each repository", %{root: root} do
+      for prefix <- ~w(a b c), do: Repo.insert!(note("old"), prefix: prefix)
+      lock!(Path.join(root, "a"))
+
+      # Sorted, a would come first; written to first, b does.
+      failing(fn ->
+        Repo.insert!(note("n1"), prefix: "b")
+        Repo.insert!(note("n2"), prefix: "a")
+        Repo.insert!(note("n3"), prefix: "c")
+        Repo.insert!(note("n4"), prefix: "b")
+      end)
+
+      assert [_both, "insert notes/old.md"] = subjects(Path.join(root, "b"))
+
+      assert File.exists?(Path.join(root, "b/notes/n4.md"))
+
+      for prefix <- ~w(a c) do
+        assert subjects(Path.join(root, prefix)) == ["insert notes/old.md"]
+
+        assert Path.wildcard(Path.join(root, "#{prefix}/notes/*.md")) == [
+                 Path.join(root, "#{prefix}/notes/old.md")
+               ]
+      end
+
+      assert clean?(Path.join(root, "b")) and clean?(Path.join(root, "c"))
+    end
+
+    test "the order holds beyond 32 repositories", %{root: root} do
+      # Written in reverse of their sorted order.
+      prefixes = for i <- 40..1//-1, do: "r#{String.pad_leading("#{i}", 2, "0")}"
+      for prefix <- prefixes, do: Repo.insert!(note("old"), prefix: prefix)
+      [first, second | rest] = prefixes
+      lock!(Path.join(root, second))
+
+      failing(fn -> for prefix <- prefixes, do: Repo.insert!(note("new"), prefix: prefix) end)
+
+      assert File.exists?(Path.join(root, "#{first}/notes/new.md"))
+      assert length(subjects(Path.join(root, first))) == 2
+
+      for prefix <- [second | rest] do
+        refute File.exists?(Path.join(root, "#{prefix}/notes/new.md")), prefix
+        assert subjects(Path.join(root, prefix)) == ["insert notes/old.md"], prefix
+      end
+    end
+
+    test "a nested transaction's writes count in the outer one's order", %{root: root} do
+      for prefix <- ~w(a b c), do: Repo.insert!(note("old"), prefix: prefix)
+      lock!(Path.join(root, "c"))
+
+      failing(fn ->
+        Repo.insert!(note("n1"), prefix: "b")
+        {:ok, _} = Repo.transaction(fn -> Repo.insert!(note("n2"), prefix: "a") end)
+        Repo.insert!(note("n3"), prefix: "c")
+      end)
+
+      assert File.exists?(Path.join(root, "b/notes/n1.md"))
+      assert File.exists?(Path.join(root, "a/notes/n2.md"))
+      refute File.exists?(Path.join(root, "c/notes/n3.md"))
+      assert clean?(Path.join(root, "a")) and clean?(Path.join(root, "b"))
     end
 
     test "a rollback restores each repository", %{root: root} do
