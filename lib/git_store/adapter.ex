@@ -53,6 +53,7 @@ defmodule GitStore.Adapter do
   @behaviour Ecto.Adapter.Storage
   @behaviour Ecto.Adapter.Transaction
 
+  alias GitStore.LFS
   alias GitStore.Schema
   alias GitStore.Schema.Document
 
@@ -325,6 +326,143 @@ defmodule GitStore.Adapter do
       remove!(meta, rel)
       :ok
     end)
+  end
+
+  @doc """
+  Moves the document `from` (a path relative to the repository of
+  `from_meta`, with its extension) and its directory, the document's
+  collections, to `to` in the repository of `to_meta` (see `repository/2`),
+  in a transaction. Used by `GitStore.move/4`, which documents it.
+
+  Returns `:ok`, `{:error, :enoent}` when there is no document at `from`,
+  `{:error, :exists}` when the target holds a document or files and
+  `replace: false`, or `{:error, {:not_cached, paths}}` (between two
+  repositories) when LFS objects are not in the source's cache. Nothing is
+  written on an error.
+
+  Options: `:replace` (default `false`), `:message`.
+  """
+  @spec move(adapter_meta(), Path.t(), adapter_meta(), Path.t(), keyword()) ::
+          :ok | {:error, :enoent | :exists | {:not_cached, [Path.t()]}}
+  def move(from_meta, from, to_meta, to, opts \\ []) do
+    opts = Keyword.validate!(opts, [:message, :author, replace: false])
+    same? = from_meta.path == to_meta.path
+    message = opts[:message] || move_message(from_meta, from, to_meta, to, same?)
+
+    in_commit(from_meta, opts, fn ->
+      moves = moves(from_meta, from, to)
+
+      with :ok <- movable(from_meta, from, to, same?),
+           :ok <- vacant(to_meta, to, opts[:replace]),
+           {:ok, objects} <- objects(from_meta, moves, same?) do
+        clear!(to_meta, to, message)
+        unless same?, do: ensure_repository!(to_meta)
+        Enum.each(moves, &move_file!(from_meta, to_meta, &1, objects, message))
+        remove_empty_dirs(absolute(from_meta, Path.rootname(from)))
+        prune_directories(from_meta, Path.rootname(from))
+        :ok
+      end
+    end)
+  end
+
+  defp move_message(_from_meta, from, _to_meta, to, true), do: "move #{from} to #{to}"
+
+  defp move_message(_from_meta, from, to_meta, to, false),
+    do: "move #{from} to #{Path.basename(to_meta.path)}/#{to}"
+
+  # The document's file, then the files under its directory: {old, new}.
+  defp moves(meta, from, to) do
+    {from_dir, to_dir} = {Path.rootname(from), Path.rootname(to)}
+
+    [
+      {from, to}
+      | for(
+          old <- files(meta, from_dir),
+          do: {old, to_dir <> String.replace_prefix(old, from_dir, "")}
+        )
+    ]
+  end
+
+  defp movable(meta, from, to, same?) do
+    cond do
+      not File.regular?(absolute(meta, from)) -> {:error, :enoent}
+      same? and from == to -> {:error, :exists}
+      true -> :ok
+    end
+  end
+
+  defp vacant(_meta, _to, true), do: :ok
+
+  defp vacant(meta, to, false) do
+    if File.exists?(absolute(meta, to)) or files(meta, Path.rootname(to)) != [],
+      do: {:error, :exists},
+      else: :ok
+  end
+
+  # Between two repositories, the LFS objects the moved pointers refer to,
+  # by path: all in the source's cache, or the paths whose are not.
+  defp objects(_meta, _moves, true), do: {:ok, %{}}
+
+  defp objects(meta, moves, false) do
+    pointers =
+      for {old, _new} <- moves,
+          {:ok, %{oid: oid}} <- [pointer(meta, old)],
+          into: %{},
+          do: {old, oid}
+
+    case for({old, oid} <- pointers, not File.regular?(LFS.cache_path(meta.path, oid)), do: old) do
+      [] -> {:ok, pointers}
+      missing -> {:error, {:not_cached, Enum.sort(missing)}}
+    end
+  end
+
+  defp pointer(meta, rel) do
+    path = absolute(meta, rel)
+
+    with {:ok, %File.Stat{size: size}} <- File.stat(path),
+         true <- LFS.Pointer.candidate?(size),
+         {:ok, data} <- File.read(path) do
+      LFS.Pointer.parse(data)
+    else
+      _ -> :error
+    end
+  end
+
+  # What the target holds, removed first: only with `replace: true`.
+  defp clear!(meta, to, message) do
+    for rel <- [to | files(meta, Path.rootname(to))], File.exists?(absolute(meta, rel)) do
+      touch(meta, rel, message)
+      remove!(meta, rel)
+    end
+  end
+
+  defp move_file!(meta, meta, {old, new}, _objects, message),
+    do: rename!(meta, old, new, message)
+
+  defp move_file!(from_meta, to_meta, {old, new}, objects, message),
+    do: transfer!(from_meta, old, to_meta, new, objects[old], message)
+
+  # Within a repository: a rename, for git a delete and an add of the same
+  # content, which it shows as a rename.
+  defp rename!(meta, old, new, message) do
+    touch(meta, old, message)
+    touch(meta, new, message)
+    File.mkdir_p!(Path.dirname(absolute(meta, new)))
+    File.rename!(absolute(meta, old), absolute(meta, new))
+    git!(meta, :add, [new])
+    unstage(meta, old)
+    prune_directories(meta, old)
+  end
+
+  # Between repositories: a pointer's object goes to the target's cache,
+  # pending upload, then the file is copied and removed from the source.
+  defp transfer!(from_meta, old, to_meta, new, oid, message) do
+    if oid, do: {:ok, _object} = LFS.store(to_meta.path, LFS.cache_path(from_meta.path, oid))
+
+    touch(to_meta, new, message)
+    copy!(to_meta, new, absolute(from_meta, old))
+    touch(from_meta, old, message)
+    remove!(from_meta, old)
   end
 
   @impl Ecto.Adapter.Transaction

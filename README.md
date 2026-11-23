@@ -28,6 +28,27 @@ A `GitStore.Reference` stores:
 - eventually, other remote urls map
 - `head`: `nil` if not checked out, git ref else 
 
+### Moving documents
+
+A document's collections follow it when an update changes its primary key.
+To move it elsewhere with the same primary key, `GitStore.move/4`:
+
+```elixir
+# To another collection of the same repository: archiving.
+{:ok, archived} = GitStore.move(Repo, entry, {:collection, Ship, :archive})
+
+# To the same path in another repository of the root.
+{:ok, moved} = GitStore.move(Repo, entry, {:prefix, "equipment-1"})
+```
+
+The document moves with its directory (its comments, medias...), in one
+commit per repository, or as part of the caller's `Repo.transaction/2`.
+Within a repository, files are renamed, and git shows renames. Between
+repositories, the LFS object of each moved pointer is copied to the target's
+cache, pending upload; an object the source has not cached is refused
+(`{:error, {:not_cached, paths}}`) before anything is written. An occupied
+target is `{:error, :exists}`, unless `replace: true`.
+
 ## Installation
 
 If [available in Hex](https://hex.pm/docs/publish), the package can be installed

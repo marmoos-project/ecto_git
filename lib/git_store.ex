@@ -184,6 +184,97 @@ defmodule GitStore do
     end
   end
 
+  @typedoc """
+  Where `move/4` moves a document:
+
+    * `{:collection, parent, name}` - into the collection `name` of `parent`
+      (a document struct, or a repo module for a collection at the root),
+      which must be a collection of the document's schema. The repository is
+      `parent`'s for a struct, the document's own for a module.
+    * `{:prefix, prefix}` - to the same path in the repository `prefix`.
+  """
+  @type move_target :: {:collection, Ecto.Schema.t() | module(), atom()} | {:prefix, String.t()}
+
+  @type move_opt ::
+          {:replace, boolean()} | {:message, String.t()} | {:author, {String.t(), String.t()}}
+
+  @doc """
+  Moves the document `struct`, read from its repository, with its
+  collections (the directory named after its file: comments, medias...), to
+  `target` (see `t:move_target/0`), in one commit per repository touched, or
+  as part of the caller's `Repo.transaction/2`. Its primary key does not
+  change. Returns the document read at its new place, with its new source
+  and prefix.
+
+  Within a repository, each file is renamed: git shows a rename, which
+  `git log --follow` follows. LFS pointers move as they are.
+
+  Between two repositories, the target is created by the move if it does not
+  exist. LFS objects are per repository: the object of each moved pointer is
+  copied from the source's cache to the target's, marked pending upload
+  (`GitStore.LFS`), and the pointer copied. An object not in the source's
+  cache is `{:error, {:not_cached, paths}}`, paths relative to the source,
+  and nothing is written: fetching it is the caller's
+  (`GitStore.Media.fetch/3`). A rollback restores both repositories; an
+  object already copied stays in the target's cache.
+
+  A target that holds the document, or files in its directory, is
+  `{:error, :exists}`, and nothing is written; with `replace: true`, they
+  are removed first. A document that is not there is `{:error, :enoent}`.
+
+  Options:
+
+    * `:replace` - defaults to `false`
+    * `:message` - the commit message, defaults to `"move <from> to <to>"`
+    * `:author` - as for a write (see `GitStore.Adapter`)
+
+  Raises `ArgumentError` on a singleton (it has no primary key to keep), or
+  on a collection that is not of the document's schema.
+  """
+  @spec move(module(), Ecto.Schema.t(), move_target(), [move_opt()]) ::
+          {:ok, Ecto.Schema.t()}
+          | {:error, :enoent | :exists | {:not_cached, [Path.t()]} | read_error()}
+  def move(repo, %schema{} = struct, target, opts \\ []) do
+    if Schema.singleton?(schema),
+      do: raise(ArgumentError, "#{inspect(schema)} is a singleton: it cannot be moved")
+
+    from_prefix = Container.prefix(struct)
+    {to_prefix, to_source} = move_target!(struct, target)
+    from = Document.path!(struct)
+    to = struct |> Ecto.put_meta(source: to_source) |> Document.path!()
+
+    meta = adapter_meta(repo)
+
+    with :ok <-
+           Adapter.move(
+             Adapter.repository(meta, from_prefix),
+             from,
+             Adapter.repository(meta, to_prefix),
+             to,
+             opts
+           ) do
+      read(repo, schema, to, prefix: to_prefix)
+    end
+  end
+
+  defp move_target!(%schema{} = struct, {:collection, parent, name}) do
+    case Collection.fetch!(parent, name) do
+      ^schema ->
+        {Container.prefix(parent) || Container.prefix(struct),
+         Schema.collection_dir(parent, name)}
+
+      other ->
+        raise ArgumentError,
+              "#{inspect(name)} is a collection of #{inspect(other)}, not #{inspect(schema)}"
+    end
+  end
+
+  defp move_target!(struct, {:prefix, prefix}) when is_binary(prefix),
+    do: {prefix, Ecto.get_meta(struct, :source)}
+
+  defp move_target!(_struct, target),
+    do: raise(ArgumentError, "invalid move target: #{inspect(target)}")
+
   ###
   ### Priv
   ###
