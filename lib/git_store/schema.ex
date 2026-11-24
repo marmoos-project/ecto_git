@@ -6,8 +6,10 @@ defmodule GitStore.Schema do
 
   Options of `use GitStore.Schema`:
 
-    * `:codec` - the `GitStore.Codec` storing its documents, defaults to
-      `GitStore.Codec.Markdown`
+    * `:codec` - the `GitStore.Codec` storing its documents:
+      `GitStore.Codec.Markdown` (default), markdown with a YAML front
+      matter, or `GitStore.Codec.Yaml`, a plain YAML file for a document
+      without a body
 
   A module defines either a document, with `GitStore.Schema.Document.document/2`
   and a block, or a repository, with `GitStore.Schema.Repo.repo/2`. Collections

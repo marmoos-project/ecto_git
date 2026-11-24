@@ -47,12 +47,19 @@ defmodule GitStore.Codec.FrontMatter do
     end
   end
 
-  defp compact(%_{} = struct), do: struct
+  @doc """
+  Leaves out `nil` values of maps, at any depth, through maps and lists.
 
-  defp compact(map) when is_map(map) do
+  Structs are kept as they are. Shared with `GitStore.Codec.Yaml`, which
+  writes documents by the same rules.
+  """
+  @spec compact(term()) :: term()
+  def compact(%_{} = struct), do: struct
+
+  def compact(map) when is_map(map) do
     for {k, v} <- map, not is_nil(v), into: %{}, do: {k, compact(v)}
   end
 
-  defp compact(list) when is_list(list), do: Enum.map(list, &compact/1)
-  defp compact(value), do: value
+  def compact(list) when is_list(list), do: Enum.map(list, &compact/1)
+  def compact(value), do: value
 end
