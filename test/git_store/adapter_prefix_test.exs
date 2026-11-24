@@ -125,6 +125,38 @@ defmodule GitStore.AdapterPrefixTest do
                ["delete notes/n1.md", "update notes/n1.md", "insert notes/n1.md"]
     end
 
+    test "a linked worktree is a repository: written on its branch, the main checkout untouched",
+         %{root: root} do
+      Repo.insert!(note("n1"), prefix: "a")
+      main = Path.join(root, "a")
+      {_out, 0} = System.cmd("git", ["-C", main, "branch", "draft"])
+
+      # The worktree, under the flat root as a repository of its own.
+      worktree = Path.join(root, "a_draft")
+      {_out, 0} = System.cmd("git", ["-C", main, "worktree", "add", "--quiet", worktree, "draft"])
+      assert File.regular?(Path.join(worktree, ".git"))
+
+      assert {:ok, %Note{title: "Note"} = n1} =
+               GitStore.read(Repo, Note, "notes/n1.md", prefix: "a_draft")
+
+      Repo.insert!(note("n2"), prefix: "a_draft")
+      Repo.update!(change(n1, title: "Two"))
+
+      assert subjects(worktree) == [
+               "update notes/n1.md",
+               "insert notes/n2.md",
+               "insert notes/n1.md"
+             ]
+
+      assert clean?(worktree)
+
+      {log, 0} = System.cmd("git", ["-C", main, "log", "--format=%s", "draft"])
+      assert String.split(log, "\n", trim: true) |> length() == 3
+      assert subjects(main) == ["insert notes/n1.md"]
+      assert clean?(main)
+      refute File.exists?(Path.join(main, "notes/n2.md"))
+    end
+
     test "an invalid prefix raises" do
       for prefix <- ["", "a/b", "../a", "/a", "/", "a/", ".", "..", ".git", "a\0", :a] do
         assert_raise ArgumentError, ~r/invalid prefix/, fn ->

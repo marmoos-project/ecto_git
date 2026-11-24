@@ -43,6 +43,10 @@ defmodule GitStore.Adapter do
   With `flat: true` in the repo config, the root is a plain directory holding
   the repositories side by side, and a write without a prefix raises.
 
+  A repository may be a linked worktree (`git worktree add`), whose `.git`
+  is a file naming its git directory: it is read and written like any
+  checkout, its commits going to the branch it has checked out.
+
   A transaction holds the root's lock, whatever repositories it writes to, and
   commits each of them at its end, **in the order it first wrote to each**
   (a nested transaction's writes count in the outer one's order). Those
@@ -795,7 +799,7 @@ defmodule GitStore.Adapter do
 
   defp place!(meta, rel, fill) do
     path = absolute(meta, rel)
-    temporary = Path.join([meta.path, ".git", "git_store-#{System.unique_integer([:positive])}"])
+    temporary = Path.join(git_dir(meta.path), "git_store-#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(Path.dirname(path))
     fill.(temporary)
@@ -873,7 +877,27 @@ defmodule GitStore.Adapter do
     end
   end
 
-  defp git_dir?(path), do: File.dir?(Path.join(path, ".git"))
+  defp git_dir?(path), do: git_dir(path) != nil
+
+  # The git directory of the checkout at `path`: its `.git`, or, for a
+  # linked worktree (`git worktree add`), the directory its `.git` file
+  # names (`gitdir: <path>`). `nil` when `path` is not a checkout.
+  defp git_dir(path) do
+    dot_git = Path.join(path, ".git")
+
+    cond do
+      File.dir?(dot_git) -> dot_git
+      File.regular?(dot_git) -> linked_git_dir(dot_git, path)
+      true -> nil
+    end
+  end
+
+  defp linked_git_dir(dot_git, path) do
+    case File.read(dot_git) do
+      {:ok, "gitdir: " <> dir} -> Path.expand(String.trim(dir), path)
+      _other -> nil
+    end
+  end
 
   # A repository selected by a prefix is created by its first insert.
   defp ensure_repository!(%{path: path}) do
