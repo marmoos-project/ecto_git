@@ -27,7 +27,10 @@ defmodule GitStore.MixProject do
   defp deps do
     [
       {:ecto, "~> 3.14"},
-      {:egit, github: "marmoos-project/egit", branch: "mob"},
+      # Pinned to a commit of egit's `mob` branch, so that a tag of git_store
+      # fixes the libgit2 it was tested with (docs/releases.md). Consumers
+      # override egit with the same commit.
+      {:egit, github: "marmoos-project/egit", ref: "fe25f826beafb1c53c468f6ebc8b86172a6854dc"},
       {:yaml_elixir, "~> 2.12"},
       {:ymlr, "~> 5.1"},
       {:mime, "~> 2.0"},

@@ -56,18 +56,17 @@ document in both, never in neither.
 
 ## Installation
 
-If [available in Hex](https://hex.pm/docs/publish), the package can be installed
-by adding `git_store` to your list of dependencies in `mix.exs`:
+Not published to Hex. Pin a tag:
 
 ```elixir
 def deps do
   [
-    {:git_store, "~> 0.1.0"}
+    {:git_store, github: "marmoos-project/git_store", tag: "v0.1.0"}
   ]
 end
 ```
 
-Documentation can be generated with [ExDoc](https://github.com/elixir-lang/ex_doc)
-and published on [HexDocs](https://hexdocs.pm). Once published, the docs can
-be found at <https://hexdocs.pm/git_store>.
-
+egit is pinned by commit in this `mix.exs`; a project that overrides egit
+(for its submodules, to build the NIF) uses the same commit. What each
+version changes is in [CHANGELOG.md](CHANGELOG.md), and how a version is
+released in [docs/releases.md](docs/releases.md).
