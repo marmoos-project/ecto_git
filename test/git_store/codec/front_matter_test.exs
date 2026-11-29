@@ -38,6 +38,12 @@ defmodule GitStore.Codec.FrontMatterTest do
                matter |> FrontMatter.encode("Body\n") |> FrontMatter.decode()
     end
 
+    test "round-trips strings yamerl reads as numbers when written plain" do
+      matter = %{"title" => "1.", "notes" => [".5", "1.e3", "l'heure 1."]}
+
+      assert {:ok, ^matter, nil} = matter |> FrontMatter.encode() |> FrontMatter.decode()
+    end
+
     test "a nil body round-trips; an empty one comes back nil" do
       assert {:ok, %{"name" => "Sloop"}, nil} =
                %{name: "Sloop"} |> FrontMatter.encode() |> FrontMatter.decode()

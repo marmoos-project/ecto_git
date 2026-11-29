@@ -45,7 +45,13 @@ defmodule GitStore.Codec.Yaml do
   @impl GitStore.Codec
   @spec encode(map(), GitStore.Codec.body()) :: {:ok, String.t()} | {:error, error()}
   def encode(document, nil) when is_map(document) do
-    {:ok, (document |> FrontMatter.compact() |> Ymlr.Encode.to_s!(sort_maps: true)) <> "\n"}
+    yaml =
+      document
+      |> FrontMatter.compact()
+      |> FrontMatter.protect_strings()
+      |> Ymlr.Encode.to_s!(sort_maps: true)
+
+    {:ok, yaml <> "\n"}
   end
 
   def encode(_document, _body), do: {:error, :body_not_supported}

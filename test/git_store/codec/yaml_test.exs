@@ -60,6 +60,16 @@ defmodule GitStore.Codec.YamlTest do
       assert {:ok, ^document, nil} = Yaml.decode(content)
     end
 
+    test "round-trips strings yamerl reads as numbers when written plain" do
+      strings = ["1.", ".5", "1.e3", "1_000", "8", "1.0", "it's 1.", "Touche"]
+      document = %{"ignored" => strings, "page" => "12."}
+
+      assert {:ok, content} = Yaml.encode(document, nil)
+      assert content =~ "- '1.'\n"
+      assert content =~ "- Touche\n"
+      assert {:ok, ^document, nil} = Yaml.decode(content)
+    end
+
     test "dates and times come back as strings" do
       assert {:ok, %{"on" => "2026-01-01", "at" => "12:00:00"}, nil} =
                Yaml.decode("on: 2026-01-01\nat: 12:00:00\n")

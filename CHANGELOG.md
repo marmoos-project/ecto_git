@@ -5,6 +5,16 @@ function or behaviour a consumer relies on is removed or changed, the patch
 version for additions, fixes and dependency bumps. How to release:
 [docs/releases.md](docs/releases.md).
 
+## 0.1.1
+
+- **Fix**: the YAML writers (`GitStore.Codec.Yaml`, and front matter in
+  `GitStore.Codec.FrontMatter`) quote strings that yamerl would read back as
+  something else. Ymlr wrote `1.`, `.5` or `1.e3` plain, which came back as
+  floats. Each string Ymlr would write plain is now decoded on its own, and is
+  single-quoted if it does not decode to itself.
+- `GitStore.Codec.FrontMatter.protect_strings/1`, public, so code writing
+  YAML with Ymlr directly can apply the same quoting.
+
 ## 0.1.0
 
 First tagged release.
