@@ -70,6 +70,32 @@ defmodule GitStore.Codec.YamlTest do
       assert {:ok, ^document, nil} = Yaml.decode(content)
     end
 
+    test "quotes what a string decoded on its own would not read back, checking all at once" do
+      strings =
+        ~w(--- ... 1. .5 Touche ?x -x x:y = << .NaN 2026-11-30 12:00:00 1:2 1.) ++
+          ["--- x", "... x", "a  b", "il est 1."]
+
+      document = %{"strings" => strings, "nested" => [%{"page" => "12."}, %{"page" => "Touche"}]}
+
+      assert {:ok, content} = Yaml.encode(document, nil)
+
+      quoted =
+        for string <- strings,
+            String.contains?(content, "- '#{string}'\n"),
+            uniq: true,
+            do: string
+
+      decoded_alone =
+        for string <- strings,
+            YamlElixir.read_from_string(string) != {:ok, string},
+            uniq: true,
+            do: string
+
+      assert quoted == decoded_alone
+      assert "---" in quoted and "1." in quoted
+      assert {:ok, ^document, nil} = Yaml.decode(content)
+    end
+
     test "dates and times come back as strings" do
       assert {:ok, %{"on" => "2026-01-01", "at" => "12:00:00"}, nil} =
                Yaml.decode("on: 2026-01-01\nat: 12:00:00\n")

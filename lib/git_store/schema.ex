@@ -334,8 +334,52 @@ defmodule GitStore.Schema do
   """
   @spec dump(Ecto.Schema.t()) :: String.t()
   def dump(%schema{} = struct) do
+    {document, body} = dump_document(struct)
+
+    case codec(schema).encode(document, body) do
+      {:ok, string} ->
+        string
+
+      {:error, reason} ->
+        raise ArgumentError, "cannot dump #{inspect(schema)}: #{inspect(reason)}"
+    end
+  end
+
+  @doc """
+  The mapping `dump/1` writes, as the codec's `decode/1` reads it back, but
+  without writing and parsing it: `api_version` at the top level, the body
+  left out, `nil` values of maps left out at any depth, map keys and atoms
+  other than `true`, `false` and `nil` as strings, dates and times as their
+  ISO 8601 strings (a `DateTime` in UTC).
+
+  For a document's data as a plain map (comparing, or handing it to code that
+  takes the file's mapping) at a fraction of `dump/1`'s cost. Raises as
+  `dump/1` does if a dumper refuses a value.
+  """
+  @spec to_document(Ecto.Schema.t()) :: map()
+  def to_document(%_{} = struct) do
+    {document, _body} = dump_document(struct)
+    plain(document)
+  end
+
+  defp plain(%DateTime{} = at), do: at |> DateTime.shift_zone!("Etc/UTC") |> DateTime.to_iso8601()
+
+  defp plain(%module{} = value) when module in [Date, Time, NaiveDateTime],
+    do: module.to_iso8601(value)
+
+  defp plain(map) when is_map(map) and not is_struct(map),
+    do: for({k, v} <- map, not is_nil(v), into: %{}, do: {plain_key(k), plain(v)})
+
+  defp plain(list) when is_list(list), do: Enum.map(list, &plain/1)
+  defp plain(atom) when is_atom(atom) and atom not in [nil, true, false], do: Atom.to_string(atom)
+  defp plain(value), do: value
+
+  defp plain_key(key) when is_atom(key), do: Atom.to_string(key)
+  defp plain_key(key), do: key
+
+  # The document's mapping, as the codec is given it, and its body.
+  defp dump_document(%schema{} = struct) do
     body_field = body_field(schema)
-    codec = codec(schema)
     singleton = Document.__singleton_key__()
 
     {body, document} =
@@ -358,15 +402,7 @@ defmodule GitStore.Schema do
            )}
       end)
 
-    document = Map.put(document, "api_version", Document.api_version(schema))
-
-    case codec.encode(document, body) do
-      {:ok, string} ->
-        string
-
-      {:error, reason} ->
-        raise ArgumentError, "cannot dump #{inspect(schema)}: #{inspect(reason)}"
-    end
+    {Map.put(document, "api_version", Document.api_version(schema)), body}
   end
 
   defp dump_field!(%schema{} = struct, field) do

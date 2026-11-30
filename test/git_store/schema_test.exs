@@ -37,6 +37,35 @@ defmodule GitStore.SchemaTest do
     end
   end
 
+  defmodule Plain do
+    use GitStore.Schema, codec: GitStore.Codec.Yaml
+
+    @primary_key {:id, :string, autogenerate: false}
+    document "plain" do
+      field(:kind, Ecto.Enum, values: [:check, :step])
+      field(:tags, {:array, :string})
+      field(:on, :date)
+      field(:at, :naive_datetime)
+      field(:at_utc, :utc_datetime_usec)
+      field(:count, :integer)
+      field(:ratio, :float)
+      field(:flag, :boolean)
+      field(:extra, :map)
+      embeds_many(:items, Plain.Item)
+    end
+  end
+
+  defmodule Plain.Item do
+    use Ecto.Schema
+
+    @primary_key false
+    embedded_schema do
+      field(:id, :string)
+      field(:text, :string)
+      field(:done, :boolean)
+    end
+  end
+
   defmodule Bare do
     use GitStore.Schema
 
@@ -234,6 +263,67 @@ defmodule GitStore.SchemaTest do
              entry |> Schema.dump() |> then(&Schema.load(LogEntry, &1))
 
     assert Map.drop(loaded, [:__meta__]) == Map.drop(entry, [:__meta__])
+  end
+
+  describe "to_document/1" do
+    # What the codec reads back of dump/1, the body left out.
+    defp read_back(struct) do
+      {:ok, document, _body} = Schema.codec(struct.__struct__).decode(Schema.dump(struct))
+      document
+    end
+
+    test "is what decode/1 reads back of dump/1, for a plain YAML document" do
+      plain = %Plain{
+        id: "1",
+        kind: :step,
+        tags: [
+          "1.",
+          ".5",
+          "1.e3",
+          "it's 1.",
+          "Touche",
+          "",
+          "two\nlines",
+          "a: b",
+          "# not a comment"
+        ],
+        on: ~D[2026-11-30],
+        at: ~N[2026-11-30 10:00:00],
+        at_utc: ~U[2026-11-30 10:00:00.123456Z],
+        count: 3,
+        ratio: 1.5,
+        flag: false,
+        extra: %{level: :high, missing: nil, list: [nil, true, "12."]},
+        items: [%Plain.Item{id: "a", text: "Binômes"}, %Plain.Item{id: "b", done: true}]
+      }
+
+      assert Schema.to_document(plain) == read_back(plain)
+
+      assert %{"kind" => "step", "items" => [%{"id" => "a", "text" => "Binômes"} | _]} =
+               Schema.to_document(plain)
+    end
+
+    test "leaves out the body, as decode/1 gives it apart" do
+      entry = %LogEntry{
+        id: "1",
+        message: "Rounding the cape",
+        inserted_at: ~U[2026-11-06 10:00:00.000000Z]
+      }
+
+      book = %Book{description: "To the cape", logbook: [entry]}
+
+      for struct <- [entry, book, %Typed{id: "1", amount: Decimal.new("1.50"), named: "Jo"}] do
+        assert Schema.to_document(struct) == read_back(struct)
+      end
+
+      refute Map.has_key?(Schema.to_document(entry), "message")
+    end
+
+    test "refuses what the dumpers refuse" do
+      assert_raise ArgumentError, ~r/cannot dump/, fn ->
+        Schema.to_document(%Typed{id: "1", data: <<0, 255>>})
+      end
+    end
   end
 
   describe "dump/1 uses the adapter's dumpers" do

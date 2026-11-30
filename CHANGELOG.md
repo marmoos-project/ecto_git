@@ -5,6 +5,16 @@ function or behaviour a consumer relies on is removed or changed, the patch
 version for additions, fixes and dependency bumps. How to release:
 [docs/releases.md](docs/releases.md).
 
+## 0.1.2
+
+- **Fix (speed)**: `GitStore.Codec.FrontMatter.protect_strings/1` checks the
+  strings Ymlr writes plain in one YAML parse instead of one each. Writing
+  a document of thousands of strings took seconds (Marmoos' Safetics
+  checklist: 1.5 s for its 42 catalogs, 79 ms now). The output is
+  byte-identical.
+- `GitStore.Schema.to_document/1`: a document's mapping as `decode/1` reads
+  back what `dump/1` writes, without writing and parsing it.
+
 ## 0.1.1
 
 - **Fix**: the YAML writers (`GitStore.Codec.Yaml`, and front matter in

@@ -17,12 +17,25 @@ schema selects it with `use GitStore.Schema, codec: GitStore.Codec.Yaml`.
   both codecs. Any other body is `{:error, :body_not_supported}`: a schema
   using this codec declares no `body/1` field, or `Schema.dump/1` and the
   adapter raise on a non-nil one.
+- Strings that yamerl would not read back as written plain (`1.`, `.5`,
+  `1.e3`, `---`) are single-quoted, by
+  `GitStore.Codec.FrontMatter.protect_strings/1`, shared by both codecs. It
+  checks the distinct strings Ymlr writes plain in **one** parse, as a
+  block sequence, rather than one parse each (about 0.4 ms apiece: seconds
+  for a catalog of thousands of strings). Strings starting like a document
+  marker, and every string if that sequence does not parse into one element
+  per string, are parsed one by one, so the result is the same.
 - `decode/1` gives string keys, dates and times as strings, and a `nil`
   body. An empty (or comment-only) file is `%{}`. A top level that is not a
   mapping is `{:error, :invalid_yaml}`; YAML that does not parse is
   `{:error, {:invalid_yaml, message}}`.
 - `api_version` is the schema's business: `Schema.dump/1` adds it at the top
   of the mapping and `Schema.load/2` checks it, whatever the codec.
+- `Schema.to_document/1` gives the mapping `Schema.dump/1` writes, as
+  `decode/1` reads it back (string keys, atoms and dates as strings, `nil`
+  left out, no body), without writing and parsing YAML: for code that wants
+  a document's data as a plain map, such as marmoos_model's
+  `Checklist.Catalog.to_section/1`.
 
 Nothing else depends on the codec: collections, references, transactions
 and moves go through `Schema.codec/1`, and `GitStore.load/4` lists a
