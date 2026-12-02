@@ -22,14 +22,33 @@ defmodule GitStore.Adapter do
 
   ## Consensus
 
-  With `consensus: [writer: id]` in the repo config, the writer `id`
-  (`GitStore.Consensus.Token`) holds the token of each repository it
-  creates, at epoch 1, from its first commit: that commit carries
-  `GitStore.Consensus.History.creation_trailers/1`, and the token is
-  recorded in the repository's `.git/config`
-  (`GitStore.Consensus.Record`). A repository that already has a commit,
-  cloned or written before, is left as it is. Without `:consensus`,
-  nothing changes.
+  With `consensus: MyApp.Consensus` in the repo config, a
+  `GitStore.Consensus` service of this Ecto repo (`repo: MyApp.Repo`), its
+  writer (`GitStore.Consensus.Token`) writes as the consensus allows. Write
+  through `GitStore.Consensus.write/4`, which moves the checkout first;
+  the adapter checks, before it commits, what each repository's transaction
+  actually wrote:
+
+    * **on `main`**, the holder of the token writes anything, and each
+      commit carries `GitStore-Epoch: <epoch>`. A writer without the token
+      writing `main` is refused;
+    * **on a writer branch**, `:free` and `:branch` paths are written, and
+      each commit carries `GitStore-Writer: <writer>` and
+      `GitStore-Collision: free|branch` (the highest of its paths). A
+      `:forbid` path is refused.
+
+  The paths' sensibility comes from the service's `:layouts`
+  (`GitStore.Consensus.Sensibility.of_path/2`). A refusal restores every
+  repository of the transaction, nothing is committed, and the transaction
+  is `{:error, {:consensus, sensibility, paths}}`; a write outside a
+  transaction raises `GitStore.Consensus.Refused`.
+
+  A repository whose `main` names no holder and which has no record is not
+  under the consensus: it is written as before, on whatever is checked out.
+  One the writer creates is: it is created on the service's `:main` branch,
+  its first commit carries `GitStore.Consensus.History.creation_trailers/1`,
+  and its creator holds epoch 1 from it (`GitStore.Consensus.Record`).
+  Without `:consensus`, nothing changes.
 
   A document is at the path its codec gives from its source, the struct's
   `__meta__.source`, and its primary key (see `GitStore.Schema`).
@@ -71,7 +90,8 @@ defmodule GitStore.Adapter do
   @behaviour Ecto.Adapter.Storage
   @behaviour Ecto.Adapter.Transaction
 
-  alias GitStore.Consensus.History
+  alias GitStore.Consensus
+  alias GitStore.Consensus.Guard
   alias GitStore.Consensus.Record
   alias GitStore.Consensus.Token
   alias GitStore.GitRepo
@@ -87,7 +107,8 @@ defmodule GitStore.Adapter do
           root: Path.t(),
           flat: boolean(),
           author: author() | nil,
-          consensus: %{writer: Token.writer()} | nil
+          prefix: String.t() | nil,
+          consensus: Consensus.service() | nil
         }
   @type storage_opt :: {:path, Path.t()} | {:flat, boolean()}
 
@@ -167,6 +188,7 @@ defmodule GitStore.Adapter do
       root: path,
       flat: flat,
       author: author!(config),
+      prefix: nil,
       consensus: consensus!(config)
     }
 
@@ -185,12 +207,31 @@ defmodule GitStore.Adapter do
     raise ArgumentError, "#{root} holds repositories: a prefix is required"
   end
 
-  def repository(%{root: root} = meta, nil), do: %{meta | path: root}
+  def repository(%{root: root} = meta, nil), do: %{meta | path: root, prefix: nil}
 
   def repository(%{root: root} = meta, prefix) do
-    if prefix?(prefix),
-      do: %{meta | path: Path.join(root, prefix)},
-      else: raise(ArgumentError, "invalid prefix: #{inspect(prefix)}")
+    unless prefix?(prefix), do: raise(ArgumentError, "invalid prefix: #{inspect(prefix)}")
+    path = Process.get({__MODULE__, :checkout, root, prefix}) || Path.join(root, prefix)
+    %{meta | path: path, prefix: prefix}
+  end
+
+  @doc false
+  # Runs `fun` with the repository `prefix` of `repo` read and written at
+  # `path` instead, in this process: a writer branch's worktree
+  # (GitStore.Consensus.write/4). `nil` changes nothing.
+  @spec with_checkout(module(), String.t(), Path.t() | nil, (-> result)) :: result
+        when result: term()
+  def with_checkout(_repo, _prefix, nil, fun), do: fun.()
+
+  def with_checkout(repo, prefix, path, fun) do
+    key = {__MODULE__, :checkout, GitStore.Utils.adapter_meta(repo).root, prefix}
+    previous = Process.put(key, path)
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(key, previous), else: Process.delete(key)
+    end
   end
 
   @doc """
@@ -550,8 +591,15 @@ defmodule GitStore.Adapter do
           {:error, :rollback}
 
         _state ->
-          commit_all!(meta, opts)
-          {:ok, value}
+          case guard_all(meta) do
+            {:ok, checks} ->
+              commit_all!(meta, opts, checks)
+              {:ok, value}
+
+            {:error, reason} ->
+              restore_all!(meta)
+              {:error, reason}
+          end
       end
     catch
       :throw, {__MODULE__, :rollback, ^ref, value} ->
@@ -577,8 +625,13 @@ defmodule GitStore.Adapter do
   # Ecto only wraps a write in a transaction if it has embeds or assocs to
   # write: this is the commit of the others.
   defp in_commit(meta, opts \\ [], fun) do
-    {:ok, result} = transaction(meta, Keyword.take(opts, [:author]), fun)
-    result
+    case transaction(meta, Keyword.take(opts, [:author]), fun) do
+      {:ok, result} ->
+        result
+
+      {:error, {:consensus, sensibility, paths}} ->
+        raise Consensus.Refused, sensibility: sensibility, paths: paths
+    end
   end
 
   defp touch(meta, rel, message) do
@@ -592,6 +645,7 @@ defmodule GitStore.Adapter do
         messages: [message | repo.messages]
     }
 
+    repo = Map.put(repo, :prefix, meta.prefix || Path.basename(meta.path))
     order = if first?, do: [meta.path | state.order], else: state.order
     Process.put(key(meta), %{state | repos: Map.put(state.repos, meta.path, repo), order: order})
   end
@@ -599,11 +653,32 @@ defmodule GitStore.Adapter do
   # Each repository's commit or restore takes it out of the transaction: a
   # failure in a later one restores only those left. Both go in the order
   # the repositories were first written to.
-  defp commit_all!(meta, opts) do
+  defp commit_all!(meta, opts, checks) do
     for {path, repo} <- in_order(meta) do
-      commit!(%{meta | path: path}, repo, opts)
+      commit!(%{meta | path: path}, repo, opts, Map.get(checks, path, {:ok, []}))
       forget(meta, path)
     end
+  end
+
+  # Every repository's writes checked before any is committed: a refusal
+  # restores them all.
+  defp guard_all(%{consensus: nil}), do: {:ok, %{}}
+
+  defp guard_all(%{consensus: service} = meta) do
+    meta
+    |> in_order()
+    |> Enum.reject(fn {_path, repo} -> MapSet.size(repo.touched) == 0 end)
+    |> Enum.reduce_while({:ok, %{}}, fn {path, repo}, {:ok, checks} ->
+      case Guard.check(
+             service,
+             path,
+             repo.prefix,
+             repo.touched |> MapSet.to_list() |> Enum.sort()
+           ) do
+        {:error, reason} -> {:halt, {:error, reason}}
+        check -> {:cont, {:ok, Map.put(checks, path, check)}}
+      end
+    end)
   end
 
   defp restore_all!(meta) do
@@ -888,19 +963,12 @@ defmodule GitStore.Adapter do
 
   defp consensus!(config) do
     case Keyword.get(config, :consensus) do
-      nil ->
-        nil
-
-      opts when is_list(opts) ->
-        writer = Keyword.validate!(opts, [:writer])[:writer]
-
-        unless Token.writer?(writer),
-          do: raise(ArgumentError, ":consensus needs a :writer id, got: #{inspect(writer)}")
-
-        %{writer: writer}
+      service when is_atom(service) ->
+        service
 
       other ->
-        raise ArgumentError, ":consensus must be a keyword list, got: #{inspect(other)}"
+        raise ArgumentError,
+              ":consensus must name a GitStore.Consensus service, got: #{inspect(other)}"
     end
   end
 
@@ -942,13 +1010,22 @@ defmodule GitStore.Adapter do
   end
 
   # A repository selected by a prefix is created by its first insert.
-  defp ensure_repository!(%{path: path}) do
+  defp ensure_repository!(%{path: path} = meta) do
     unless git_dir?(path) do
       case Egit.init(path) do
-        {:ok, _repo} -> :ok
+        {:ok, _repo} -> on_main!(meta)
         {:error, reason} -> raise "cannot create git repository #{path}: #{inspect(reason)}"
       end
     end
+  end
+
+  # A repository created under a consensus starts on its main branch,
+  # whatever libgit2's default.
+  defp on_main!(%{consensus: nil}), do: :ok
+
+  defp on_main!(%{consensus: service, path: path}) do
+    main = Consensus.config(service).main
+    File.write!(Path.join([path, ".git", "HEAD"]), "ref: refs/heads/#{main}\n")
   end
 
   defp dump_decimal(%Decimal{} = decimal), do: {:ok, Decimal.to_string(decimal, :normal)}
@@ -988,36 +1065,24 @@ defmodule GitStore.Adapter do
 
   defp load_decimal(value), do: {:ok, value}
 
-  defp commit!(meta, %{touched: touched, messages: messages}, opts) do
+  defp commit!(meta, %{touched: touched, messages: messages}, opts, check) do
     if MapSet.size(touched) > 0 do
       message = opts[:message] || messages |> Enum.reverse() |> Enum.uniq() |> Enum.join("\n")
       sign!(meta, author!(opts) || meta.author)
 
-      case creator(meta) do
-        nil -> git!(meta, :commit, [message])
-        writer -> create!(meta, writer, message)
+      case check do
+        {:ok, trailers} ->
+          git!(meta, :commit, [GitRepo.with_trailers(message, trailers)])
+
+        {:create, writer, trailers} ->
+          create!(meta, writer, GitRepo.with_trailers(message, trailers))
       end
     end
   end
 
-  # The writer creating the repository, with a consensus: the first commit is
-  # its own.
-  defp creator(%{consensus: %{writer: writer}} = meta) do
-    {:ok, repo} = Egit.open(meta.path)
-
-    case Egit.run(repo, :rev_parse, ["HEAD"]) do
-      {:ok, {:ok, _sha}} -> nil
-      _unborn -> writer
-    end
-  end
-
-  defp creator(_meta), do: nil
-
   # The first commit carries the creation trailers, and the creator records
   # the token: it holds epoch 1 from that commit.
   defp create!(meta, writer, message) do
-    message = GitRepo.with_trailers(message, History.creation_trailers(writer))
-
     with {:ok, sha} when is_binary(sha) <- git!(meta, :commit, [message]) do
       git_repo = %GitRepo{path: meta.path}
       token = %Token{repo: Path.basename(meta.path), holder: writer, epoch: 1, fence: sha}

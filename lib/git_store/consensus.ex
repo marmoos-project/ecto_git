@@ -81,7 +81,15 @@ defmodule GitStore.Consensus do
   for the one claim in flight.
 
   While the token is being handed over (from the fence commit to the grant
-  or the cancel), the holder writes on its writer branch too.
+  or the cancel), the holder writes on its writer branch too. A repository
+  nobody holds (no record, no holder in `main`'s history) is not under the
+  consensus: `{:ok, :main}`, as before, until a writer adopts it
+  (`adopt/2`).
+
+  `write/4` asks `intent/3`, moves the checkout as answered, and runs the
+  writes in a transaction; with `consensus: MyApp.Consensus` in the Ecto
+  repo's config, the adapter checks what they actually wrote (see
+  [Consensus](GitStore.Adapter.html#module-consensus)).
 
   ## The checkout
 
@@ -289,6 +297,52 @@ defmodule GitStore.Consensus do
         raise ArgumentError, "no layout in :layouts for #{inspect(prefix)}"
 
     Sensibility.of_paths(layout, paths)
+  end
+
+  @doc """
+  Writes the repository `prefix` where the consensus allows: asks
+  `intent/3` for `declared` (a sensibility, the paths written, or the
+  document schemas written, `GitStore.Schema.collision/1`), moves the
+  checkout there (or selects the writer branch's worktree), **outside** any
+  transaction, then runs `fun` in a transaction of the service's Ecto repo.
+
+  Returns `fun`'s result and where it was written, `{:ok, result, :main |
+  {:branch, name}}`, with the intent's reason when it warns: `{:ok, result,
+  {:branch, name}, reason}` (a `:branch` write that could not claim the
+  token). `{:error, reason}` for an intent refused (`:forbid`), or the
+  transaction's error: `{:consensus, sensibility, paths}` when `fun` wrote
+  more than it declared (see [Consensus](GitStore.Adapter.html#module-consensus)).
+  """
+  @spec write(service(), String.t(), Sensibility.t() | [Path.t()] | [module()], (-> result)) ::
+          {:ok, result, :main | {:branch, String.t()}}
+          | {:ok, result, {:branch, String.t()}, reason()}
+          | {:error, term()}
+        when result: term()
+  def write(service, prefix, declared, fun) when is_function(fun, 0) do
+    config = config(service)
+
+    case intent(service, prefix, declared(declared)) do
+      {:ok, target} -> run(service, config, prefix, target, fun, [])
+      {:ok, target, reason} -> run(service, config, prefix, target, fun, [reason])
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp declared([module | _] = schemas) when is_atom(module) do
+    schemas |> Enum.map(&GitStore.Schema.collision/1) |> Enum.reduce(:free, &Sensibility.max/2)
+  end
+
+  defp declared(declared), do: declared
+
+  defp run(service, config, prefix, target, fun, warning) do
+    with {:ok, worktree} <- call(service, prefix, {:checkout, target}, :infinity) do
+      case Adapter.with_checkout(config.repo, prefix, worktree, fn ->
+             config.repo.transaction(fun)
+           end) do
+        {:ok, result} -> List.to_tuple([:ok, result, target | warning])
+        {:error, reason} -> {:error, reason}
+      end
+    end
   end
 
   @doc """

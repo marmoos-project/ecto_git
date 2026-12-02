@@ -329,8 +329,10 @@ defmodule GitStore.Consensus.TokenTest do
     setup %{tmp_dir: dir} do
       root = Path.join(dir, "repos")
       plain = Path.join(dir, "plain")
-      config = [path: root, flat: true, author: {"A", "a@example.invalid"}]
-      start_supervised!({Repo, config ++ [consensus: [writer: "device-a"]]})
+      service = :"consensus_token_#{System.unique_integer([:positive])}"
+      config = [path: root, flat: true, author: {"A", "a@example.invalid"}, consensus: service]
+      start_supervised!({Repo, config})
+      start_supervised!({GitStore.Consensus, name: service, repo: Repo, writer: "device-a"})
       start_supervised!({PlainRepo, path: plain, flat: true, author: {"A", "a@example.invalid"}})
       %{root: root, plain: plain, config: config}
     end
@@ -347,9 +349,13 @@ defmodule GitStore.Consensus.TokenTest do
       assert {:ok, %Record{token: ^token}} = Record.read(git_repo)
       assert {:ok, ^token} = History.holder(git_repo)
 
-      # Later commits are left as they are.
+      # On main, created as main: later commits carry the epoch.
+      assert git!(git_repo.path, ["rev-parse", "--abbrev-ref", "HEAD"]) == "main\n"
       Repo.insert!(%Note{id: "b", title: "B"}, prefix: "ship-1")
-      assert git!(git_repo.path, ["log", "-1", "--format=%B"]) == "insert notes/b.md\n"
+
+      assert git!(git_repo.path, ["log", "-1", "--format=%B"]) ==
+               "insert notes/b.md\n\nGitStore-Epoch: 1\n\n"
+
       assert {:ok, ^token} = History.holder(git_repo)
       assert {:error, :adopted} = History.adopt(git_repo, "device-b")
 
@@ -357,7 +363,7 @@ defmodule GitStore.Consensus.TokenTest do
       stop_supervised!(Repo)
       {:ok, repo} = Egit.open(git_repo.path)
       :ok = Egit.close(repo)
-      start_supervised!({Repo, config ++ [consensus: [writer: "device-a"]]})
+      start_supervised!({Repo, config})
       assert {:ok, %Record{token: ^token}} = Record.read(git_repo)
       assert {:ok, ^token} = History.holder(git_repo)
     end
@@ -385,7 +391,7 @@ defmodule GitStore.Consensus.TokenTest do
     end
 
     test "the option is checked", %{tmp_dir: dir} do
-      for consensus <- [[writer: ""], [writer: "a b"], [], [writer: "a", other: 1], :yes] do
+      for consensus <- ["consensus", [writer: "a"], 1] do
         assert_raise ArgumentError, fn ->
           GitStore.Adapter.init(path: Path.join(dir, "x"), consensus: consensus)
         end

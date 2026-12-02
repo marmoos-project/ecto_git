@@ -904,15 +904,25 @@ defmodule GitStore.GitRepo do
   end
 
   @doc """
-  The branch checked out in the working tree at `path`: `{:error, :detached}`
-  if HEAD is not a branch.
+  The branch checked out in the working tree at `path`, a checkout or a
+  linked worktree: `{:error, :detached}` if HEAD is not a branch.
   """
   @spec current_branch(Path.t()) :: {:ok, String.t()} | {:error, error()}
   def current_branch(path) do
-    case File.read(Path.join([path, ".git", "HEAD"])) do
+    case File.read(Path.join(git_dir(path), "HEAD")) do
       {:ok, "ref: refs/heads/" <> branch} -> {:ok, String.trim_trailing(branch)}
       {:ok, _sha} -> {:error, :detached}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A linked worktree's .git is a file naming its git directory.
+  defp git_dir(path) do
+    dot_git = Path.join(path, ".git")
+
+    case File.read(dot_git) do
+      {:ok, "gitdir: " <> dir} -> Path.expand(String.trim(dir), path)
+      _dir -> dot_git
     end
   end
 

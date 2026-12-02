@@ -102,6 +102,10 @@ defmodule GitStore.Consensus.RepoServer do
       holds?(state) ->
         reply({:ok, :main}, state)
 
+      # Nobody holds it: written as before.
+      not under_consensus?(state) ->
+        reply({:ok, :main}, state)
+
       sensibility == :free ->
         reply({:ok, {:branch, branch(state)}}, state)
 
@@ -120,6 +124,23 @@ defmodule GitStore.Consensus.RepoServer do
           nil -> noreply(start_claim(state, waiter))
           claim -> noreply(%{state | claim: %{claim | waiters: [waiter | claim.waiters]}})
         end
+    end
+  end
+
+  # Before a write (Consensus.write/4): the checkout where it goes, and
+  # the worktree's path when it is one.
+  def handle_call({:checkout, :main}, _from, state) do
+    cond do
+      holds?(state) -> reply(ok_nil(lock(state, fn -> to_main(state) end)), state)
+      not under_consensus?(state) -> reply({:ok, nil}, state)
+      true -> reply({:error, :not_holder}, state)
+    end
+  end
+
+  def handle_call({:checkout, {:branch, _name}}, _from, state) do
+    case lock(state, fn -> to_writer(state) end) do
+      :ok -> reply({:ok, worktree(state)}, state)
+      error -> reply(error, state)
     end
   end
 
@@ -696,6 +717,16 @@ defmodule GitStore.Consensus.RepoServer do
   ###
   ### The repository
   ###
+
+  defp ok_nil(:ok), do: {:ok, nil}
+  defp ok_nil(error), do: error
+
+  defp worktree(%{config: %{writer_checkout: {:worktree, fun}}, prefix: prefix}), do: fun.(prefix)
+  defp worktree(_state), do: nil
+
+  # A record, or a holder in main's history: a repository nobody ever held
+  # is written as before.
+  defp under_consensus?(state), do: state.record != %Record{} or holder(state) != nil
 
   defp holds?(state), do: state.record.token != nil and state.handing == nil
 

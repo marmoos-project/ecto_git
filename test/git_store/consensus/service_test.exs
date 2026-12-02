@@ -353,11 +353,12 @@ defmodule GitStore.Consensus.ServiceTest do
       assert {:ok, :main} = Consensus.intent(b.service, @prefix, :forbid)
     end
 
-    test "a repository nobody holds: the claim reaches nobody", ctx do
+    test "a repository nobody holds is written as before", ctx do
       _a = start!(ctx, :a)
       b = start!(ctx, :b)
 
-      assert {:error, :unreachable} = Consensus.intent(b.service, @prefix, :forbid)
+      assert {:ok, :main} = Consensus.intent(b.service, @prefix, :forbid)
+      assert claims_sent() == 0
       assert {:ok, %{holds: false, holder: nil}} = Consensus.status(b.service, @prefix)
       # Not under a consensus: the checkout is left alone.
       assert branch(b) == "main"

@@ -284,6 +284,19 @@ default, `:switch`, moves the checkout as above.
 - Trailers added to every commit: on `main`, `GitStore-Epoch`; on a
   writer branch, `GitStore-Writer: <id>` and `GitStore-Collision:
   free|branch`, read by integration.
+- As built (22.6): `write/4` also takes the document schemas written
+  (their `Schema.collision/1`), and returns `{:ok, result, :main |
+  {:branch, name}}`, or `{:ok, result, {:branch, name}, reason}` when the
+  intent warned. The guard checks every repository of a transaction before
+  committing any, so a refusal commits none; outside a transaction it
+  raises `GitStore.Consensus.Refused`. A writer without the token writing
+  `main` is refused too. With a worktree, `write/4` points the prefix at
+  the worktree for `fun`'s process only. **A repository nobody holds** (no
+  record, no holder in `main`'s history) is not under the consensus: the
+  guard and `intent/3` leave it as before (`{:ok, :main}`), until a writer
+  adopts it. One created by the adapter is created on `:main` and held by
+  its creator. The repo config is `consensus: MyApp.Consensus`, the
+  service's name, which replaced 22.3's `consensus: [writer: id]`.
 
 ## 6. Claims, handovers, transports
 
