@@ -576,9 +576,9 @@ its tasks are filed here, linked from the global plan.
   writer branch, fetches a named ref, cherry-picks a commit with trailers
   and its author, rebuilds a branch on `main` dropping integrated commits,
   and builds and applies a pack between two commits (§6.4, §7). Requires:
-  none. Needs from egit: branch, checkout and cherry-pick through
-  `Egit.run/3` (checked at the start of the task), and a pack builder and
-  indexer, which egit does not expose: an egit change, first.
+  none. Needs egit 22.60 (a pack builder and indexer, a ref moved
+  without a checkout, a commit with its own author); branch, checkout and
+  cherry-pick are already in egit.
 - **22.3** — The token: `Token`, its `.git/config` record, the handover
   commit and the epoch trailer on every `main` commit, `adopt/2`, and
   reading the holder and epoch from `main`'s history (§4, §11). Requires:
