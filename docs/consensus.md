@@ -448,6 +448,32 @@ reviewing shared voyages by hand and integrating the rest).
 cherry-pick is in egit (`c_src/git_cherry_pick.hpp`), as are branches and
 checkouts; what git_store needs from them is listed in 22.2.
 
+As built (22.7):
+
+- A rekeyed commit is applied file by file (each file checked against
+  `main` since the commit's parent), the document's key rewritten in its
+  file too, and carries `GitStore-Rekeyed: <old path> <new path>`: the
+  writer's later commits on that document follow the rename, in that
+  integration or a later one (renames are read back from `main`'s
+  trailers). Identical content is no collision.
+- `resolve/5` writes an empty commit `consensus: merged|dropped
+  <writer>/<sha>` with that commit's `GitStore-Integrated` trailer and
+  `GitStore-Resolved`, so the writer drops it from its branch too.
+- `integrate/3` and `resolve/5` return the commits applied, or `{:error,
+  {:conflict, commit, paths}}`; the holder's `status/2` lists `conflicts`,
+  and every writer's its `ahead` count.
+- Commits travel with the announcement (`Message.Written`): pushed first
+  for a `:git_remote` transport; for a `:pack` one, a pack from a `base`:
+  the writer's `main` for its branch, and for `main`, the commit each
+  writer last announced its branch from (or everything, when unknown). A
+  pack whose base the receiver lacks is ignored. `announce/2` announces
+  again, for writers meeting after being apart.
+- The layouts (`:layouts`) are needed to rekey; without one, a collision
+  stops integration like any conflict.
+- Known limit: rebuilding a writer branch (§7.3) replays its commits by
+  cherry-pick, without the renames: a local edit of a document rekeyed
+  meanwhile conflicts there, and waits for the holder like any conflict.
+
 ### 7.3 Following `main`
 
 When `main` moves (an event, a fetch, a pack), a writer without the token

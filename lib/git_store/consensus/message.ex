@@ -15,7 +15,7 @@ defmodule GitStore.Consensus.Message do
   | `GrantQuery` | the claimant | did you grant `epoch`? (a lost `Grant`) |
   | `Granted` | the claimant | I hold `epoch`: forget it |
   | `Cancelled` | the holder | the offer of `epoch` was cancelled |
-  | `Written` | any writer, or a git server | `ref` moved to `sha`, written by `writer` |
+  | `Written` | any writer, or a git server | `ref` moved to `sha`, written by `writer`; for a `:pack` transport, with the `pack` of its commits since `base` |
 
   A message never names its sender: the transport hands it with the
   sender's id as it authenticated it (`GitStore.Consensus.deliver/3`).
@@ -23,8 +23,8 @@ defmodule GitStore.Consensus.Message do
   ## Encoding
 
   `encode/1` gives a map a transport can carry as JSON (string keys, a
-  `"type"`, a version `"v"`), and an `Offer`'s pack, a binary, to carry
-  beside it (as a file, a binary frame...); `decode/2` reads them back,
+  `"type"`, a version `"v"`), and an `Offer`'s or a `Written`'s pack, a
+  binary, to carry beside it (as a file, a binary frame...); `decode/2` reads them back,
   checking every field.
 
       {map, pack} = Message.encode(message)
@@ -94,15 +94,21 @@ defmodule GitStore.Consensus.Message do
   alias __MODULE__.{Accept, Cancelled, Grant, Granted, GrantQuery}
 
   defmodule Written do
-    @moduledoc "`ref` of `repo` moved to `sha`, by `writer`: see `GitStore.Consensus.Message`."
+    @moduledoc """
+    `ref` of `repo` moved to `sha`, by `writer`: see
+    `GitStore.Consensus.Message`. With a `pack`, the objects from `base` (a
+    commit the receiver is expected to have) up to `sha`.
+    """
     @enforce_keys [:repo, :ref, :sha, :writer]
-    defstruct [:repo, :ref, :sha, :writer]
+    defstruct [:repo, :ref, :sha, :writer, :base, :pack]
 
     @type t :: %__MODULE__{
             repo: String.t(),
             ref: String.t(),
             sha: GitStore.GitRepo.sha(),
-            writer: Token.writer()
+            writer: Token.writer(),
+            base: GitStore.GitRepo.sha() | nil,
+            pack: binary() | nil
           }
   end
 
@@ -132,7 +138,8 @@ defmodule GitStore.Consensus.Message do
     {"grant?", GrantQuery, repo: :repo, epoch: :epoch},
     {"granted", Granted, repo: :repo, epoch: :epoch},
     {"cancelled", Cancelled, repo: :repo, epoch: :epoch},
-    {"written", Written, repo: :repo, ref: :ref, sha: :sha, writer: :writer}
+    {"written", Written,
+     repo: :repo, ref: :ref, sha: :sha, writer: :writer, base: {:nullable, :sha}}
   ]
 
   @doc "The repository a message is about."
@@ -156,6 +163,7 @@ defmodule GitStore.Consensus.Message do
   end
 
   defp pack_of(%Offer{pack: pack}), do: pack
+  defp pack_of(%Written{pack: pack}), do: pack
   defp pack_of(_message), do: nil
 
   @doc """
@@ -187,10 +195,13 @@ defmodule GitStore.Consensus.Message do
     end)
   end
 
-  defp pack(Offer, values, pack) when is_binary(pack) or is_nil(pack),
-    do: {:ok, [{:pack, pack} | values]}
+  defp pack(module, values, pack)
+       when module in [Offer, Written] and (is_binary(pack) or is_nil(pack)),
+       do: {:ok, [{:pack, pack} | values]}
 
-  defp pack(Offer, _values, _pack), do: {:error, {:invalid, "pack"}}
+  defp pack(module, _values, _pack) when module in [Offer, Written],
+    do: {:error, {:invalid, "pack"}}
+
   defp pack(_module, values, nil), do: {:ok, values}
   defp pack(_module, _values, _pack), do: {:error, {:invalid, "pack"}}
 

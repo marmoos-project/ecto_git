@@ -48,8 +48,9 @@ defmodule GitStore.Consensus do
       while holding the token, the writer branch otherwise. `{:worktree,
       fun}`: the checkout stays on `main`, and the writer branch is checked
       out in a linked worktree at `fun.(prefix)` (a git server)
-    * `:integrate` - `:auto` or `:manual` (the default): integration of
-      writer branches (22.7)
+    * `:integrate` - `:auto`, `:manual` (the default), or a function of the
+      prefix giving either: whether the holder integrates a writer branch
+      as soon as it is announced, or only on `integrate/3`
     * `:main` - the branch the token guards, `"main"`
     * `:remote` - the git remote commits go through for a `:git_remote`
       transport, `"origin"`
@@ -85,6 +86,23 @@ defmodule GitStore.Consensus do
   nobody holds (no record, no holder in `main`'s history) is not under the
   consensus: `{:ok, :main}`, as before, until a writer adopts it
   (`adopt/2`).
+
+  ## Integration
+
+  Writers without the token commit on their writer branch. Each commit, on
+  `main` by the holder or on a writer branch, is announced to the other
+  writers (`Message.Written`, after a push for a `:git_remote` transport,
+  with a pack for a `:pack` one). The holder integrates a writer branch
+  when announced (`integrate: :auto`) or on `integrate/3`: a commit that
+  applies is cherry-picked; one that only inserts `:free`, `rekey: true`
+  documents that `main` already has at that key gives them a new key (a
+  new UUID, or the next free `GitStore.Timestamp` at its truncation), their
+  collections and the key in their file with them (`GitStore-Rekeyed: <old>
+  <new>`); anything else stops integration of that branch at that commit,
+  for the consumer to merge (`resolve/5`). Writers without the token follow
+  `main` when the holder announces it: their `main` moves to the holder's,
+  and their branch is rebuilt on it (`GitStore.GitRepo.rebuild/3`),
+  dropping what was integrated.
 
   `write/4` asks `intent/3`, moves the checkout as answered, and runs the
   writes in a transaction; with `consensus: MyApp.Consensus` in the Ecto
@@ -205,7 +223,8 @@ defmodule GitStore.Consensus do
       {:answer_timeout, positive, "a positive integer"},
       {:offer_timeout, positive, "a positive integer"},
       {:idle_timeout, positive, "a positive integer"},
-      {:integrate, &(&1 in [:auto, :manual]), ":auto or :manual"},
+      {:integrate, &(&1 in [:auto, :manual] or is_function(&1, 1)),
+       ":auto, :manual or a function of the prefix"},
       {:main, name, "a branch name"},
       {:remote, name, "a remote name"},
       {:git_opts, &(is_list(&1) or is_function(&1, 1)),
@@ -346,6 +365,64 @@ defmodule GitStore.Consensus do
   end
 
   @doc """
+  Integrates the writer branch of `writer` into `main`, as the holder:
+  its commits `main` does not have, oldest first, each applied with its
+  author and the trailers `GitStore-Integrated: <writer>/<sha>` and
+  `GitStore-Epoch`. See [Integration](#module-integration).
+
+  Returns the commits applied, `[{original, new}]`. `{:error, {:conflict,
+  commit, paths}}` when it stopped at `commit` (published as `{:conflict,
+  writer, commit, paths}`), until `resolve/5`; `{:error, :not_holder}`.
+  """
+  @spec integrate(service(), String.t(), Token.writer()) ::
+          {:ok, [{GitRepo.sha(), GitRepo.sha()}]} | {:error, term()}
+  def integrate(service, prefix, writer),
+    do: call(service, prefix, {:integrate, writer}, :infinity)
+
+  @doc """
+  Resolves the conflict integration of `writer`'s branch stopped at
+  (`commit`): `:merged`, the consumer wrote the merge on `main` itself;
+  `:dropped`, the commit is left out. A commit on `main` records it
+  (`consensus: merged|dropped <writer>/<sha>`, with its
+  `GitStore-Integrated` trailer, so `writer` drops it from its branch too),
+  then integration goes on: the result is `integrate/3`'s.
+  `{:error, :not_found}` when integration is not stopped at `commit`.
+  """
+  @spec resolve(service(), String.t(), Token.writer(), GitRepo.sha(), :merged | :dropped) ::
+          {:ok, [{GitRepo.sha(), GitRepo.sha()}]} | {:error, term()}
+  def resolve(service, prefix, writer, commit, how) when how in [:merged, :dropped],
+    do: call(service, prefix, {:resolve, writer, commit, how}, :infinity)
+
+  @doc """
+  Announces again what this writer has of the repository `prefix` to the
+  writers its transports reach: `main` if it holds the token, its writer
+  branch otherwise. Each commit is announced already: call it when writers
+  meet again after being apart (a network back, a peer found).
+  """
+  @spec announce(service(), String.t()) :: :ok | {:error, term()}
+  def announce(service, prefix), do: call(service, prefix, :announce, :infinity)
+
+  @doc false
+  # The adapter committed the repository `prefix` at `path`: the server
+  # announces it. Never waits: the caller holds the transaction lock.
+  @spec committed(service(), String.t(), Path.t()) :: :ok
+  def committed(service, prefix, path) do
+    case Registry.lookup(servers(service), prefix) do
+      [{pid, _value}] ->
+        GenServer.cast(pid, {:committed, path})
+
+      [] ->
+        {:ok, _pid} =
+          Task.start(fn ->
+            with {:ok, pid} <- server(service, prefix),
+                 do: GenServer.cast(pid, {:committed, path})
+          end)
+
+        :ok
+    end
+  end
+
+  @doc """
   Answers a claim the release policy asked about with `{:ask, ref}`:
   `:accept` hands the token over, `:refuse` refuses it.
   `{:error, :not_found}` when no claim waits for `ref` (answered, timed out).
@@ -447,7 +524,7 @@ defmodule GitStore.Consensus do
   the transport authenticated (`GitStore.Consensus.Transport`).
 
   A `Message.Written` is published as the event `{:written, ref, sha,
-  writer}` of its repository. Any other message goes to the repository's
+  writer}` of its repository. Every message goes to the repository's
   server, started if the repository is checked out here, as
   `{GitStore.Consensus.Message, from, message}`; a message about a
   repository this writer does not have is dropped. `{:error,
@@ -455,23 +532,20 @@ defmodule GitStore.Consensus do
   """
   @spec deliver(service(), Token.writer(), Message.t()) :: :ok | {:error, :invalid_sender}
   def deliver(service, from, message) do
-    cond do
-      not Token.writer?(from) ->
-        {:error, :invalid_sender}
+    if Token.writer?(from) do
+      with %Message.Written{repo: repo, ref: ref, sha: sha, writer: writer} <- message,
+           do: publish(service, repo, {:written, ref, sha, writer})
 
-      match?(%Message.Written{}, message) ->
-        %Message.Written{repo: repo, ref: ref, sha: sha, writer: writer} = message
-        publish(service, repo, {:written, ref, sha, writer})
+      prefix = Message.repo(message)
+      key = {:inbox, prefix}
 
-      true ->
-        prefix = Message.repo(message)
-        key = {:inbox, prefix}
+      if Registry.lookup(registry(service), key) == [], do: server(service, prefix)
 
-        if Registry.lookup(registry(service), key) == [], do: server(service, prefix)
-
-        Registry.dispatch(registry(service), key, fn entries ->
-          for {pid, _value} <- entries, do: send(pid, {Message, from, message})
-        end)
+      Registry.dispatch(registry(service), key, fn entries ->
+        for {pid, _value} <- entries, do: send(pid, {Message, from, message})
+      end)
+    else
+      {:error, :invalid_sender}
     end
   end
 

@@ -593,7 +593,9 @@ defmodule GitStore.Adapter do
         _state ->
           case guard_all(meta) do
             {:ok, checks} ->
+              written = for {path, repo} <- in_order(meta), do: {path, repo.prefix}
               commit_all!(meta, opts, checks)
+              announce(meta, written)
               {:ok, value}
 
             {:error, reason} ->
@@ -658,6 +660,14 @@ defmodule GitStore.Adapter do
       commit!(%{meta | path: path}, repo, opts, Map.get(checks, path, {:ok, []}))
       forget(meta, path)
     end
+  end
+
+  # The service announces what was committed.
+  defp announce(%{consensus: nil}, _written), do: :ok
+
+  defp announce(%{consensus: service}, written) do
+    for {path, prefix} <- written, do: Consensus.committed(service, prefix, path)
+    :ok
   end
 
   # Every repository's writes checked before any is committed: a refusal

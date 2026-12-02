@@ -82,6 +82,30 @@ defmodule GitStore.Consensus.Sensibility do
     repo_layout |> place(rel) |> elem(1)
   end
 
+  @doc """
+  The document of a collection whose file is `rel`, resolved as `of_path/2`
+  does: its schema, its collection's directory (from the repository's
+  root) and its key, the file name without its extension. `nil` for
+  anything else: a singleton, a media, a file under a document's
+  directory, a path no schema describes.
+
+      document(Ship, "logbook/20261111T103000Z.md")
+      #=> %{schema: Entry, dir: "logbook", key: "20261111T103000Z", ext: "md"}
+  """
+  @spec document(module(), Path.t()) ::
+          %{schema: module(), dir: Path.t(), key: String.t(), ext: String.t()} | nil
+  def document(repo_layout, rel) do
+    case place(repo_layout, rel) do
+      {_collision, _rekey, {schema, rest}} ->
+        ext = Schema.codec(schema).ext()
+        dir = binary_part(rel, 0, byte_size(rel) - byte_size(rest) - 1)
+        %{schema: schema, dir: dir, key: String.trim_trailing(rest, "." <> ext), ext: ext}
+
+      _other ->
+        nil
+    end
+  end
+
   @doc "Compares two sensibilities: `:lt`, `:eq` or `:gt`."
   @spec compare(t(), t()) :: :lt | :eq | :gt
   def compare(a, b) do
@@ -96,13 +120,13 @@ defmodule GitStore.Consensus.Sensibility do
   @spec max(t(), t()) :: t()
   def max(a, b), do: if(compare(a, b) == :lt, do: b, else: a)
 
-  # {sensibility, rekey?} of rel.
+  # {sensibility, rekey?, {schema, rest} of a collection's document} of rel.
   defp place(repo_layout, rel) do
     Schema.repo!(repo_layout)
 
     case Utils.safe_dir(rel) do
       {:ok, rel} ->
-        in_container(repo_layout, nil, rel) || {Schema.collision(repo_layout), false}
+        in_container(repo_layout, nil, rel) || {Schema.collision(repo_layout), false, nil}
 
       {:error, :unsafe_path} ->
         raise ArgumentError, "unsafe path: #{inspect(rel)}"
@@ -125,7 +149,7 @@ defmodule GitStore.Consensus.Sensibility do
       collision = place_collision(places, name, schema)
 
       cond do
-        rel == "#{source}.#{Schema.codec(schema).ext()}" -> {collision, false}
+        rel == "#{source}.#{Schema.codec(schema).ext()}" -> {collision, false, nil}
         under?(rel, source) -> in_container(schema, collision, strip(rel, source))
         true -> nil
       end
@@ -149,7 +173,7 @@ defmodule GitStore.Consensus.Sensibility do
         rest = strip(rel, dir)
 
         if schema == GitStore.Media,
-          do: {media_collision(places, name, parent), false},
+          do: {media_collision(places, name, parent), false, nil},
           else: in_documents(places, name, schema, rest)
     end
   end
@@ -177,7 +201,7 @@ defmodule GitStore.Consensus.Sensibility do
         nested
 
       String.ends_with?(rest, "." <> Schema.codec(schema).ext()) ->
-        {collision, rekey(places, name, schema)}
+        {collision, rekey(places, name, schema), {schema, rest}}
 
       true ->
         nil

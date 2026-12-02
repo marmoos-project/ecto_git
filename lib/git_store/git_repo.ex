@@ -611,6 +611,106 @@ defmodule GitStore.GitRepo do
   end
 
   @doc """
+  The commit `sha`: its `author` (as `commit/3` of egit takes it, with its
+  time), its `message` and its `parents`, oldest first.
+  """
+  @spec commit_info(t(), String.t()) ::
+          {:ok, %{author: tuple(), message: String.t(), parents: [sha()]}} | {:error, error()}
+  def commit_info(%__MODULE__{} = git_repo, sha) do
+    with_repo(git_repo, fn repo ->
+      with {:ok, sha} <- commit_of(repo, sha),
+           {:ok, author, message} <- author(repo, sha),
+           {:ok, %{header: header}} <- Egit.run(repo, :commit_lookup, [sha, [:header]]) do
+        parents =
+          for [parent] <-
+                Regex.scan(~r/^parent ([0-9a-f]{40})$/m, header, capture: :all_but_first),
+              do: parent
+
+        {:ok, %{author: author, message: message, parents: parents}}
+      end
+    end)
+  end
+
+  @doc """
+  The files changed from `from` to `to` (commits), each `{path, :added |
+  :modified | :deleted}`, sorted by path.
+  """
+  @spec changes(t(), String.t(), String.t()) ::
+          {:ok, [{Path.t(), :added | :modified | :deleted}]} | {:error, error()}
+  def changes(%__MODULE__{} = git_repo, from, to) do
+    with_repo(git_repo, fn repo ->
+      case Egit.run(repo, :diff, [from, to]) do
+        {:ok, diffs} when is_list(diffs) ->
+          {:ok,
+           diffs
+           |> Enum.map(fn {path, status, _code, _similarity} -> {path, change(status)} end)
+           |> Enum.sort()}
+
+        other ->
+          error(other)
+      end
+    end)
+  end
+
+  defp change("added"), do: :added
+  defp change("deleted"), do: :deleted
+  defp change(_modified), do: :modified
+
+  @doc "The content of the file `path` at the commit `rev`: `{:error, {:not_found, path}}` if none."
+  @spec read_file(t(), String.t(), Path.t()) :: {:ok, binary()} | {:error, error()}
+  def read_file(%__MODULE__{} = git_repo, rev, path) do
+    with_repo(git_repo, fn repo ->
+      case Egit.run(repo, :cat_file, ["#{rev}:#{path}"]) do
+        {:ok, %{data: data, type: "blob"}} -> {:ok, data}
+        {:ok, %{data: data}} when is_binary(data) -> {:ok, data}
+        _other -> {:error, {:not_found, path}}
+      end
+    end)
+  end
+
+  @doc """
+  The commits of `tip` that `onto` does not have, oldest first: those a
+  rebuild of `tip` on `onto` would replay (`rebuild/3`).
+  """
+  @spec commits(t(), String.t(), String.t()) :: {:ok, [sha()]} | {:error, error()}
+  def commits(%__MODULE__{} = git_repo, onto, tip) do
+    with_repo(git_repo, fn repo ->
+      with {:ok, tip} <- commit_of(repo, tip),
+           {:ok, onto} <- commit_of(repo, onto),
+           do: since(repo, tip, onto)
+    end)
+  end
+
+  @doc """
+  Commits `files` on the current branch: each `{path, content}` written,
+  or `{path, :delete}` removed, in the working tree and the index, with
+  `message` and, as `cherry_pick/3` keeps it, `author` (`commit_info/2`).
+  Returns the new commit, `nil` when nothing changed.
+  """
+  @spec commit_files(t(), [{Path.t(), binary() | :delete}], String.t(), tuple()) ::
+          {:ok, sha() | nil} | {:error, error()}
+  def commit_files(%__MODULE__{path: path} = git_repo, files, message, author) do
+    with_repo(git_repo, fn repo ->
+      files
+      |> each(fn
+        {rel, :delete} ->
+          File.rm(Path.join(path, rel))
+          git_ok(repo, :remove, [rel])
+
+        {rel, content} ->
+          file = Path.join(path, rel)
+          File.mkdir_p!(Path.dirname(file))
+          File.write!(file, content)
+          git_ok(repo, :add, [[rel]])
+      end)
+      |> case do
+        :ok -> git(repo, :commit, [message, [author: author]])
+        error -> error
+      end
+    end)
+  end
+
+  @doc """
   Rebuilds the current branch on `onto`, a commit id or a ref: its commits
   since it diverged from `onto`, oldest first, are dropped when
   `drop?.(sha)` is true (already in `onto`, e.g. integrated), and

@@ -14,7 +14,9 @@ defmodule GitStore.Consensus.RepoServer do
 
   alias GitStore.Adapter
   alias GitStore.Consensus
+  alias GitStore.Consensus.Guard
   alias GitStore.Consensus.History
+  alias GitStore.Consensus.Integration
   alias GitStore.Consensus.Message
   alias GitStore.Consensus.Record
   alias GitStore.Consensus.Token
@@ -51,8 +53,19 @@ defmodule GitStore.Consensus.RepoServer do
         # A claim the release policy asks the user about.
         asking: nil,
         # The handover in progress, from the fence to the grant or cancel.
-        handing: nil
+        handing: nil,
+        # The holder's: by writer, the commit integration stopped at.
+        conflicts: %{},
+        # By writer, the ref its writer branch was last received at.
+        sources: %{},
+        # The commit of main last announced.
+        announced: nil,
+        # By writer, a commit of main it has (the base it announced its
+        # branch from): the base of the packs of main sent to it.
+        known: %{}
       }
+
+      state = %{state | announced: have(state)}
 
       {:ok, resume(state), config.idle_timeout}
     else
@@ -144,6 +157,37 @@ defmodule GitStore.Consensus.RepoServer do
     end
   end
 
+  def handle_call(:announce, _from, state) do
+    cond do
+      holds?(state) -> reply(:ok, announce_main(state, true))
+      under_consensus?(state) -> reply(:ok, announce_branch(state))
+      true -> reply(:ok, state)
+    end
+  end
+
+  def handle_call({:integrate, writer}, _from, state) do
+    if holds?(state) do
+      {result, state} = integrate(state, writer)
+      reply(result, state)
+    else
+      reply({:error, :not_holder}, state)
+    end
+  end
+
+  def handle_call({:resolve, writer, commit, how}, _from, state) do
+    case {holds?(state), state.conflicts} do
+      {true, %{^writer => {^commit, _paths}}} ->
+        {result, state} = resolve(state, writer, commit, how)
+        reply(result, state)
+
+      {false, _conflicts} ->
+        reply({:error, :not_holder}, state)
+
+      _other ->
+        reply({:error, :not_found}, state)
+    end
+  end
+
   def handle_call({:answer, ref, answer}, _from, %{asking: %{ref: ref} = asking} = state) do
     Consensus.unregister_answer(state.service, ref)
     Process.cancel_timer(asking.timer)
@@ -171,7 +215,7 @@ defmodule GitStore.Consensus.RepoServer do
     case result do
       {:ok, token} ->
         Consensus.publish(state.service, state.prefix, {:holder, token.holder, token.epoch})
-        reply({:ok, token}, reload(state))
+        reply({:ok, token}, state |> reload() |> announce_main())
 
       error ->
         reply(error, state)
@@ -186,7 +230,9 @@ defmodule GitStore.Consensus.RepoServer do
       claim: claim_status(state.claim),
       claimed_by: claimed_by(state),
       given: state.record.given,
-      branch: branch(state)
+      branch: branch(state),
+      ahead: ahead(state),
+      conflicts: state.conflicts
     }
 
     reply({:ok, status}, state)
@@ -433,7 +479,9 @@ defmodule GitStore.Consensus.RepoServer do
       GenServer.reply(from, {:ok, :main})
     end
 
-    %{state | claim: nil, refusal: nil}
+    # What this writer wrote on its branch meanwhile.
+    if integrate_mode(state) == :auto, do: send(self(), {:integrate, writer(state)})
+    announce_main(%{state | claim: nil, refusal: nil})
   end
 
   defp receive_cancelled(state, from, epoch) do
@@ -620,7 +668,7 @@ defmodule GitStore.Consensus.RepoServer do
     token = %Token{repo: state.prefix, holder: writer(state), epoch: epoch, fence: kept}
     state = write_record(state, %{state.record | token: token})
     Consensus.publish(state.service, state.prefix, {:holder, token.holder, epoch})
-    %{state | handing: nil}
+    announce_main(%{state | handing: nil})
   end
 
   ###
@@ -666,6 +714,10 @@ defmodule GitStore.Consensus.RepoServer do
   def handle_info({:offer_timeout, epoch}, %{handing: %{epoch: epoch}} = state),
     do: noreply(keep(state, epoch + 1))
 
+  def handle_info({:integrate, writer}, state) do
+    if holds?(state), do: noreply(elem(integrate(state, writer), 1)), else: noreply(state)
+  end
+
   def handle_info(:timeout, state) do
     if state.claim == nil and state.asking == nil and state.handing == nil,
       do: {:stop, :normal, state},
@@ -673,6 +725,12 @@ defmodule GitStore.Consensus.RepoServer do
   end
 
   def handle_info(_stale, state), do: noreply(state)
+
+  @impl GenServer
+  def handle_cast({:committed, path}, state), do: noreply(committed(state, path))
+
+  defp receive_message(state, from, %Message.Written{} = written),
+    do: receive_written(state, from, written)
 
   defp receive_message(state, from, %Message.Claim{have: have}),
     do: receive_claim(state, from, have)
@@ -711,6 +769,324 @@ defmodule GitStore.Consensus.RepoServer do
     case state.record.given do
       {^from, ^epoch} -> write_record(state, %{state.record | given: nil})
       _other -> state
+    end
+  end
+
+  ###
+  ### Integration, following main, announcing writes
+  ###
+
+  defp integrate_mode(%{config: %{integrate: fun}, prefix: prefix}) when is_function(fun, 1),
+    do: fun.(prefix)
+
+  defp integrate_mode(%{config: %{integrate: mode}}), do: mode
+
+  # The holder applies `writer`'s branch to main, up to a conflict.
+  defp integrate(state, writer) do
+    with nil <- state.conflicts[writer],
+         {:ok, ref} <- source(state, writer) do
+      ctx = %{
+        git_repo: state.git_repo,
+        layout: Guard.layout(state.config, state.prefix),
+        main: state.config.main,
+        epoch: state.record.token.epoch,
+        writer: writer
+      }
+
+      result = lock(state, fn -> with :ok <- to_main(state), do: Integration.run(ctx, ref) end)
+      integrated(state, writer, result)
+    else
+      {:error, reason} -> {{:error, reason}, state}
+      {sha, paths} -> {{:error, {:conflict, sha, paths}}, state}
+    end
+  end
+
+  defp integrated(state, writer, {:ok, applied}) do
+    {{:ok, applied}, published(state, writer, applied)}
+  end
+
+  defp integrated(state, writer, {:conflict, sha, paths, applied}) do
+    state = published(state, writer, applied)
+    Consensus.publish(state.service, state.prefix, {:conflict, writer, sha, paths})
+    state = %{state | conflicts: Map.put(state.conflicts, writer, {sha, paths})}
+    {{:error, {:conflict, sha, paths}}, state}
+  end
+
+  defp integrated(state, _writer, {:error, reason}), do: {{:error, reason}, state}
+
+  defp published(state, _writer, []), do: state
+
+  defp published(state, writer, applied) do
+    {_original, last} = List.last(applied)
+    Consensus.publish(state.service, state.prefix, {:integrated, writer, last})
+    announce_main(state)
+  end
+
+  # Where `writer`'s branch is here: received last, this writer's own, or
+  # fetched from the remote.
+  defp source(state, writer) do
+    branch = state.config.branch_name.(writer)
+
+    cond do
+      ref = state.sources[writer] ->
+        {:ok, ref}
+
+      writer == writer(state) ->
+        {:ok, "refs/heads/" <> branch}
+
+      true ->
+        with {:ok, _sha} <-
+               GitRepo.fetch_ref(state.git_repo, state.config.remote, branch, git_opts(state)),
+             do: {:ok, "refs/remotes/#{state.config.remote}/#{branch}"}
+    end
+  end
+
+  # The consumer merged by hand, or dropped the commit: a commit on main
+  # says so, and integration goes on.
+  defp resolve(state, writer, commit, how) do
+    ctx = %{writer: writer, epoch: state.record.token.epoch}
+
+    message =
+      "consensus: #{how} #{writer}/#{commit}"
+      |> GitRepo.with_trailers(
+        Integration.trailers(ctx, commit) ++ [{"GitStore-Resolved", Atom.to_string(how)}]
+      )
+
+    case lock(state, fn ->
+           with :ok <- to_main(state),
+                do: GitRepo.commit_empty(state.git_repo, message, author(state))
+         end) do
+      {:ok, _sha} ->
+        state = %{state | conflicts: Map.delete(state.conflicts, writer)}
+        integrate(announce_main(state), writer)
+
+      error ->
+        {error, state}
+    end
+  end
+
+  defp receive_written(state, from, %Message.Written{base: base} = written) do
+    state = if base, do: %{state | known: Map.put(state.known, from, base)}, else: state
+    on_written(state, from, written)
+  end
+
+  defp on_written(state, from, %Message.Written{ref: ref, writer: writer} = written) do
+    main_ref = "refs/heads/" <> state.config.main
+    branch_ref = "refs/heads/" <> state.config.branch_name.(writer)
+
+    cond do
+      ref == main_ref and not holds?(state) and state.handing == nil ->
+        follow(state, from, written)
+
+      ref == branch_ref and holds?(state) and writer != writer(state) ->
+        branch_written(state, from, writer, written)
+
+      true ->
+        state
+    end
+  end
+
+  # The holder has `writer`'s branch: integrated now when :auto.
+  defp branch_written(state, from, writer, written) do
+    case received(state, from, state.config.branch_name.(writer), written) do
+      {:ok, local} ->
+        state = %{state | sources: Map.put(state.sources, writer, local)}
+        if integrate_mode(state) == :auto, do: elem(integrate(state, writer), 1), else: state
+
+      :error ->
+        state
+    end
+  end
+
+  # The commits of a written branch, here: by its pack, kept as
+  # refs/remotes/peer/<from>/<branch>, or fetched from the remote.
+  defp received(state, _from, branch, %Message.Written{pack: nil}) do
+    case GitRepo.fetch_ref(state.git_repo, state.config.remote, branch, git_opts(state)) do
+      {:ok, _sha} -> {:ok, "refs/remotes/#{state.config.remote}/#{branch}"}
+      _error -> :error
+    end
+  end
+
+  # A pack is indexed only when this writer has its base.
+  defp received(state, from, branch, %Message.Written{sha: sha, base: base, pack: pack}) do
+    ref = "refs/remotes/peer/#{from}/#{branch}"
+
+    if base == nil or match?({:ok, _}, GitRepo.resolve(state.git_repo, base)) do
+      with_file(state, pack, fn file ->
+        case GitRepo.unpack(state.git_repo, file, {ref, sha}) do
+          {:ok, _objects} -> {:ok, ref}
+          _error -> :error
+        end
+      end)
+    else
+      :error
+    end
+  end
+
+  # A writer without the token moves its main to the holder's, then
+  # rebuilds its branch on it, dropping what was integrated.
+  defp follow(state, from, written) do
+    me = writer(state)
+
+    with {:ok, ref} <- received(state, from, state.config.main, written),
+         {:ok, []} <- GitRepo.commits(state.git_repo, ref, state.config.main) do
+      before = branch_tip(state)
+
+      result =
+        lock(state, fn ->
+          with :ok <- GitRepo.reset_branch(state.git_repo, state.config.main, ref),
+               do: rebuild(state)
+        end)
+
+      case result do
+        {:error, {:conflict, sha, paths, _left}} ->
+          Consensus.publish(state.service, state.prefix, {:conflict, me, sha, paths})
+
+        _other ->
+          :ok
+      end
+
+      if branch_tip(state) != before, do: announce_branch(state), else: state
+    else
+      # Not behind the holder's main: a stale holder's case (22.8).
+      _other -> state
+    end
+  end
+
+  defp rebuild(state) do
+    branch = branch(state)
+
+    with {:ok, _tip} <- GitRepo.resolve(state.git_repo, "refs/heads/" <> branch),
+         {:ok, git_repo} <- writer_checkout(state),
+         {:ok, ^branch} <- GitRepo.current_branch(git_repo.path) do
+      ctx = %{
+        git_repo: state.git_repo,
+        layout: Guard.layout(state.config, state.prefix),
+        main: state.config.main,
+        writer: writer(state)
+      }
+
+      {:ok, done, _renames} = Integration.integrated(ctx, "refs/heads/" <> branch)
+      GitRepo.rebuild(git_repo, state.config.main, &MapSet.member?(done, &1))
+    else
+      _no_branch -> :ok
+    end
+  end
+
+  # The checkout of the writer branch: the worktree, or this one.
+  defp writer_checkout(state) do
+    case worktree(state) do
+      nil ->
+        {:ok, state.git_repo}
+
+      path ->
+        if File.exists?(Path.join(path, ".git")), do: {:ok, %GitRepo{path: path}}, else: :none
+    end
+  end
+
+  defp branch_tip(state) do
+    case GitRepo.resolve(state.git_repo, "refs/heads/" <> branch(state)) do
+      {:ok, sha} -> sha
+      _none -> nil
+    end
+  end
+
+  defp ahead(state) do
+    case GitRepo.commits(state.git_repo, state.config.main, "refs/heads/" <> branch(state)) do
+      {:ok, commits} -> length(commits)
+      _none -> 0
+    end
+  end
+
+  # The adapter committed at `path` (GitStore.Consensus.committed/3).
+  defp committed(state, path) do
+    main = state.config.main
+    branch = branch(state)
+
+    case GitRepo.current_branch(path) do
+      {:ok, ^main} -> if holds?(state), do: announce_main(state), else: state
+      {:ok, ^branch} -> announce_branch(state)
+      _other -> state
+    end
+  end
+
+  defp announce_main(state, force? \\ false) do
+    case GitRepo.resolve(state.git_repo, state.config.main) do
+      {:ok, sha} when sha != state.announced or force? ->
+        announce(state, state.config.main, sha, &Map.get(state.known, &1), [])
+        %{state | announced: sha}
+
+      _same ->
+        state
+    end
+  end
+
+  defp announce_branch(state) do
+    branch = branch(state)
+
+    case GitRepo.resolve(state.git_repo, "refs/heads/" <> branch) do
+      {:ok, sha} -> tap(state, &announce(&1, branch, sha, fn _to -> have(&1) end, force: true))
+      _none -> state
+    end
+  end
+
+  # On each transport: pushed then announced for a :git_remote one; for a
+  # :pack one, sent to each writer it reaches with the pack since what that
+  # writer has (`base_of`), or of everything when unknown.
+  defp announce(state, branch, sha, base_of, push_opts) do
+    written = %Message.Written{
+      repo: state.prefix,
+      ref: "refs/heads/" <> branch,
+      sha: sha,
+      writer: writer(state)
+    }
+
+    Consensus.publish(state.service, state.prefix, {:written, written.ref, sha, written.writer})
+
+    for {module, opts} <- Consensus.config(state.service).transports do
+      case module.carries() do
+        :git_remote ->
+          if Map.has_key?(state.git_repo.remotes, state.config.remote) and
+               GitRepo.push_branch(
+                 state.git_repo,
+                 branch,
+                 state.config.remote,
+                 push_opts ++ git_opts(state)
+               ) == :ok,
+             do: module.broadcast(opts, state.prefix, written)
+
+        :pack ->
+          for to <- module.reachable(opts) do
+            base = base_of.(to)
+            module.send(opts, to, %{written | base: base, pack: pack(state, base, sha)})
+          end
+      end
+    end
+  end
+
+  defp pack(state, base, sha) do
+    with_file(state, nil, fn file ->
+      with {:ok, _count} <- GitRepo.pack(state.git_repo, {base, sha}, file),
+           {:ok, pack} <- File.read(file),
+           do: pack,
+           else: (_error -> nil)
+    end)
+  end
+
+  # A temporary file in the repository's git directory, with `content`.
+  defp with_file(state, content, fun) do
+    file =
+      Path.join([
+        state.git_repo.path,
+        ".git",
+        "gitstore-#{System.unique_integer([:positive])}.pack"
+      ])
+
+    try do
+      if content, do: File.write!(file, content)
+      fun.(file)
+    after
+      File.rm(file)
     end
   end
 

@@ -278,7 +278,8 @@ defmodule GitStore.Consensus.ServiceTest do
       assert_receive {Consensus, @prefix, {:holder, "device-b", 2}}
       assert_receive {Consensus, @prefix, {:holder, "device-b", 2}}
 
-      types = for {_from, _to, %type{}} <- LossyTransport.sent(), do: type
+      types =
+        for {_from, _to, %type{}} <- LossyTransport.sent(), type != Message.Written, do: type
 
       assert types == [
                Message.Claim,

@@ -67,7 +67,11 @@ defmodule GitStore.Consensus.Guard do
   # The repo layout of `prefix`, `<name>-<id>`, among the service's.
   @spec layout!(map(), String.t()) :: module()
   def layout!(config, prefix) do
-    Enum.find(config.layouts, &String.starts_with?(prefix, &1.__git_schema__(:name) <> "-")) ||
-      raise ArgumentError, "no layout in :layouts for #{inspect(prefix)}"
+    layout(config, prefix) || raise ArgumentError, "no layout in :layouts for #{inspect(prefix)}"
   end
+
+  @doc false
+  @spec layout(map(), String.t()) :: module() | nil
+  def layout(config, prefix),
+    do: Enum.find(config.layouts, &String.starts_with?(prefix, &1.__git_schema__(:name) <> "-"))
 end
