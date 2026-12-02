@@ -347,13 +347,23 @@ holder A                                   claimant B
 other however the consumer can:
 
 ```elixir
-@callback send(writer, message) :: :ok | {:error, :not_connected}
-@callback broadcast(repo, message) :: :ok
-@callback reachable() :: [writer]
+@callback child_spec(opts) :: Supervisor.child_spec()
+@callback send(opts, writer, message) :: :ok | {:error, :not_connected}
+@callback broadcast(opts, repo, message) :: :ok
+@callback reachable(opts) :: [writer]
 @callback carries() :: :git_remote | :pack
 # inbound messages are handed to GitStore.Consensus.deliver/3, with the
 # sender's writer id as the transport authenticated it
 ```
+
+`opts` are the transport's own options with `:service` and `:writer`
+added: the service starts each transport as its child, and several writers
+may share one BEAM (`Transport.Local`, tests). Messages are
+`GitStore.Consensus.Message` structs (`Claim`, `NotHolder`, `Refused`,
+`Offer`, `Accept`, `Grant`, `GrantQuery` for `grant?`, `Granted`,
+`Cancelled`, `Written`); none names its sender. `Message.encode/1` gives a
+JSON-able map and an offer's pack beside it, `Message.decode/2` reads them
+back (22.4).
 
 - **The sender's identity is the transport's to prove**, and the
   claimant's right to the repository is the receiving consumer's to judge
