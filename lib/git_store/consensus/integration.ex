@@ -18,6 +18,7 @@ defmodule GitStore.Consensus.Integration do
   alias GitStore.Schema
 
   @integrated "GitStore-Integrated"
+  @origin "GitStore-Origin"
   @rekeyed "GitStore-Rekeyed"
 
   @type ctx :: %{
@@ -39,7 +40,7 @@ defmodule GitStore.Consensus.Integration do
     with {:ok, commits} <- GitRepo.commits(ctx.git_repo, ctx.main, tip),
          {:ok, done, renames} <- integrated(ctx, tip) do
       commits
-      |> Enum.reject(&MapSet.member?(done, &1))
+      |> Enum.reject(&MapSet.member?(done, identity(ctx.git_repo, &1)))
       |> Enum.reduce_while({:ok, [], renames}, fn sha, {:ok, applied, renames} ->
         case apply_commit(ctx, sha, renames) do
           {:ok, nil, renames} -> {:cont, {:ok, applied, renames}}
@@ -87,14 +88,43 @@ defmodule GitStore.Consensus.Integration do
   end
 
   @doc false
-  # The trailers of an integrated commit.
-  def trailers(ctx, sha),
-    do: [{@integrated, "#{ctx.writer}/#{sha}"}, {"GitStore-Epoch", Integer.to_string(ctx.epoch)}]
+  # The trailers of an integrated commit: it is known by its identity.
+  def trailers(ctx, sha) do
+    [
+      {@integrated, "#{ctx.writer}/#{identity(ctx.git_repo, sha)}"},
+      {"GitStore-Epoch", Integer.to_string(ctx.epoch)}
+    ]
+  end
+
+  @doc false
+  # A writer commit's identity: the commit it was first written as, kept
+  # through rebuilds of its branch (GitStore-Origin), so that main's
+  # GitStore-Integrated trailers name it whatever its current id.
+  @spec identity(GitRepo.t(), GitRepo.sha()) :: GitRepo.sha()
+  def identity(git_repo, sha) do
+    with {:ok, %{message: message}} <- GitRepo.commit_info(git_repo, sha),
+         [origin | _] <- for({@origin, origin} <- GitRepo.trailers(message), do: origin) do
+      origin
+    else
+      _none -> sha
+    end
+  end
+
+  @doc false
+  # The trailers a rebuild adds to a commit it replays.
+  @spec origin(GitRepo.t(), GitRepo.sha()) :: [GitRepo.trailer()]
+  def origin(git_repo, sha) do
+    case identity(git_repo, sha) do
+      ^sha -> [{@origin, sha}]
+      _kept -> []
+    end
+  end
 
   defp apply_commit(ctx, sha, renames) do
     with {:ok, info} <- GitRepo.commit_info(ctx.git_repo, sha),
          [parent | _] <- info.parents,
-         {:ok, changes} <- GitRepo.changes(ctx.git_repo, parent, sha) do
+         {:ok, changes} <- GitRepo.changes(ctx.git_repo, parent, sha),
+         [] <- forbidden(ctx, changes) do
       if Enum.any?(changes, fn {path, _} -> remap(path, renames) != path end) do
         by_files(ctx, sha, info, parent, changes, renames, [])
       else
@@ -102,6 +132,7 @@ defmodule GitStore.Consensus.Integration do
       end
     else
       [] -> {:conflict, []}
+      [_ | _] = forbidden -> {:conflict, forbidden}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -131,6 +162,14 @@ defmodule GitStore.Consensus.Integration do
   # The documents this commit inserts that main has at the same key, when
   # every conflicting path is one of them or in one's directory, and each may
   # be rekeyed; [] otherwise.
+  # A :forbid path, which only a stale holder writes off main, always waits
+  # for a person.
+  defp forbidden(%{layout: nil}, _changes), do: []
+
+  defp forbidden(ctx, changes),
+    do:
+      for({path, _status} <- changes, Sensibility.of_path(ctx.layout, path) == :forbid, do: path)
+
   defp collisions(%{layout: nil}, _changes, _paths), do: []
 
   defp collisions(ctx, changes, paths) do

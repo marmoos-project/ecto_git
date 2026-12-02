@@ -157,6 +157,13 @@ defmodule GitStore.Consensus.RepoServer do
     end
   end
 
+  def handle_call(:take_over, _from, state) do
+    case takeover(state) do
+      {:ok, token, state} -> reply({:ok, token}, state)
+      {:error, reason} -> reply({:error, reason}, state)
+    end
+  end
+
   def handle_call(:announce, _from, state) do
     cond do
       holds?(state) -> reply(:ok, announce_main(state, true))
@@ -319,15 +326,18 @@ defmodule GitStore.Consensus.RepoServer do
   # The claim ends without the token: every waiter answered, the refusal
   # cached.
   defp end_claim(%{claim: claim} = state, reason) do
-    for {from, sensibility, timer} <- claim.waiters do
-      Process.cancel_timer(timer)
-      GenServer.reply(from, answer_for(state, sensibility, reason))
-    end
-
     state =
       if claim.stage == :accepted,
         do: write_record(state, %{state.record | accepted: nil}),
         else: state
+
+    state = if reason == :unreachable, do: unreachable(state), else: state
+
+    # Answered once the record says what the answer says.
+    for {from, sensibility, timer} <- claim.waiters do
+      Process.cancel_timer(timer)
+      GenServer.reply(from, answer_for(state, sensibility, reason))
+    end
 
     Consensus.publish(state.service, state.prefix, {:claim, reason})
 
@@ -735,10 +745,16 @@ defmodule GitStore.Consensus.RepoServer do
   defp receive_message(state, from, %Message.Claim{have: have}),
     do: receive_claim(state, from, have)
 
-  defp receive_message(state, from, %Message.NotHolder{holder: hint}),
-    do: receive_not_holder(state, from, hint)
+  defp receive_message(state, from, %Message.NotHolder{holder: hint, epoch: epoch}) do
+    state = reachable(state, from)
 
-  defp receive_message(state, from, %Message.Refused{}), do: receive_refused(state, from)
+    if holds?(state) and is_integer(epoch) and epoch > state.record.token.epoch,
+      do: stale(state, nil),
+      else: receive_not_holder(state, from, hint)
+  end
+
+  defp receive_message(state, from, %Message.Refused{}),
+    do: state |> reachable(from) |> receive_refused(from)
 
   defp receive_message(state, from, %Message.Offer{} = offer),
     do: receive_offer(state, from, offer)
@@ -844,7 +860,7 @@ defmodule GitStore.Consensus.RepoServer do
   # The consumer merged by hand, or dropped the commit: a commit on main
   # says so, and integration goes on.
   defp resolve(state, writer, commit, how) do
-    ctx = %{writer: writer, epoch: state.record.token.epoch}
+    ctx = %{git_repo: state.git_repo, writer: writer, epoch: state.record.token.epoch}
 
     message =
       "consensus: #{how} #{writer}/#{commit}"
@@ -875,7 +891,10 @@ defmodule GitStore.Consensus.RepoServer do
     branch_ref = "refs/heads/" <> state.config.branch_name.(writer)
 
     cond do
-      ref == main_ref and not holds?(state) and state.handing == nil ->
+      ref == main_ref and holds?(state) ->
+        check_stale(state, from, written)
+
+      ref == main_ref and state.handing == nil ->
         follow(state, from, written)
 
       ref == branch_ref and holds?(state) and writer != writer(state) ->
@@ -929,6 +948,7 @@ defmodule GitStore.Consensus.RepoServer do
     me = writer(state)
 
     with {:ok, ref} <- received(state, from, state.config.main, written),
+         false <- same?(state, ref, state.config.main),
          {:ok, []} <- GitRepo.commits(state.git_repo, ref, state.config.main) do
       before = branch_tip(state)
 
@@ -953,6 +973,10 @@ defmodule GitStore.Consensus.RepoServer do
     end
   end
 
+  # Nothing to follow when main is there already.
+  defp same?(state, a, b),
+    do: GitRepo.resolve(state.git_repo, a) == GitRepo.resolve(state.git_repo, b)
+
   defp rebuild(state) do
     branch = branch(state)
 
@@ -967,7 +991,13 @@ defmodule GitStore.Consensus.RepoServer do
       }
 
       {:ok, done, _renames} = Integration.integrated(ctx, "refs/heads/" <> branch)
-      GitRepo.rebuild(git_repo, state.config.main, &MapSet.member?(done, &1))
+
+      GitRepo.rebuild(
+        git_repo,
+        state.config.main,
+        &MapSet.member?(done, Integration.identity(state.git_repo, &1)),
+        &Integration.origin(state.git_repo, &1)
+      )
     else
       _no_branch -> :ok
     end
@@ -1013,8 +1043,10 @@ defmodule GitStore.Consensus.RepoServer do
   defp announce_main(state, force? \\ false) do
     case GitRepo.resolve(state.git_repo, state.config.main) do
       {:ok, sha} when sha != state.announced or force? ->
-        announce(state, state.config.main, sha, &Map.get(state.known, &1), [])
-        %{state | announced: sha}
+        case announce(state, state.config.main, sha, &Map.get(state.known, &1), []) do
+          :ok -> %{state | announced: sha}
+          :refused -> remote_stale(%{state | announced: sha})
+        end
 
       _same ->
         state
@@ -1043,25 +1075,47 @@ defmodule GitStore.Consensus.RepoServer do
 
     Consensus.publish(state.service, state.prefix, {:written, written.ref, sha, written.writer})
 
-    for {module, opts} <- Consensus.config(state.service).transports do
-      case module.carries() do
-        :git_remote ->
-          if Map.has_key?(state.git_repo.remotes, state.config.remote) and
-               GitRepo.push_branch(
-                 state.git_repo,
-                 branch,
-                 state.config.remote,
-                 push_opts ++ git_opts(state)
-               ) == :ok,
-             do: module.broadcast(opts, state.prefix, written)
-
-        :pack ->
-          for to <- module.reachable(opts) do
-            base = base_of.(to)
-            module.send(opts, to, %{written | base: base, pack: pack(state, base, sha)})
-          end
+    results =
+      for {module, opts} <- Consensus.config(state.service).transports do
+        case module.carries() do
+          :git_remote -> push_announce(state, module, opts, branch, written, push_opts)
+          :pack -> pack_announce(state, module, opts, written, base_of)
+        end
       end
+
+    if :refused in results, do: :refused, else: :ok
+  end
+
+  defp push_announce(state, module, opts, branch, written, push_opts) do
+    if Map.has_key?(state.git_repo.remotes, state.config.remote) do
+      case GitRepo.push_branch(
+             state.git_repo,
+             branch,
+             state.config.remote,
+             push_opts ++ git_opts(state)
+           ) do
+        :ok ->
+          module.broadcast(opts, state.prefix, written)
+
+        # main refused: someone else wrote it, a takeover maybe.
+        {:error, _reason} when push_opts == [] ->
+          :refused
+
+        {:error, _reason} ->
+          :ok
+      end
+    else
+      :ok
     end
+  end
+
+  defp pack_announce(state, module, opts, %Message.Written{sha: sha} = written, base_of) do
+    for to <- module.reachable(opts) do
+      base = base_of.(to)
+      module.send(opts, to, %{written | base: base, pack: pack(state, base, sha)})
+    end
+
+    :ok
   end
 
   defp pack(state, base, sha) do
@@ -1087,6 +1141,192 @@ defmodule GitStore.Consensus.RepoServer do
       fun.(file)
     after
       File.rm(file)
+    end
+  end
+
+  ###
+  ### Takeover and the stale holder
+  ###
+
+  defp clock(state), do: state.config.clock.()
+
+  # A claim found the holder `main` names unreachable: the first time is
+  # kept, and the consumer told once the takeover delay has passed.
+  defp unreachable(state) do
+    case holder(state) do
+      %Token{holder: holder} when holder != nil ->
+        state =
+          if state.record.unreachable_since,
+            do: state,
+            else: write_record(state, %{state.record | unreachable_since: clock(state)})
+
+        since = state.record.unreachable_since
+
+        if takeover_due?(state),
+          do: Consensus.publish(state.service, state.prefix, {:takeover_possible, holder, since})
+
+        state
+
+      nil ->
+        state
+    end
+  end
+
+  # The holder answered: it is not lost.
+  defp reachable(state, from) do
+    case {state.record.unreachable_since, holder(state)} do
+      {nil, _holder} ->
+        state
+
+      {_since, %Token{holder: ^from}} ->
+        write_record(state, %{state.record | unreachable_since: nil})
+
+      _other ->
+        state
+    end
+  end
+
+  defp takeover_due?(%{record: %{unreachable_since: nil}}), do: false
+
+  defp takeover_due?(state) do
+    DateTime.diff(clock(state), state.record.unreachable_since, :millisecond) >=
+      state.config.takeover_after
+  end
+
+  defp takeover(state) do
+    cond do
+      holds?(state) ->
+        {:error, :holder}
+
+      holder(state) == nil ->
+        {:error, :no_holder}
+
+      not takeover_due?(state) ->
+        {:error, :too_early}
+
+      true ->
+        %Token{holder: old} = holder(state)
+        epoch = highest_epoch(state) + 1
+        author = author(state)
+
+        {:ok, fence} =
+          lock(state, fn ->
+            with :ok <- to_main(state),
+                 do: History.take_over(state.git_repo, writer(state), epoch, old, author)
+          end)
+
+        token = %Token{repo: state.prefix, holder: writer(state), epoch: epoch, fence: fence}
+
+        record = %{state.record | token: token, accepted: nil, unreachable_since: nil}
+        state = write_record(state, record)
+        Consensus.publish(state.service, state.prefix, {:holder, token.holder, epoch})
+        {:ok, token, announce_main(%{state | claim: nil, refusal: nil})}
+    end
+  end
+
+  defp highest_epoch(state) do
+    [holder(state), state.record.token]
+    |> Enum.map(&(&1 && &1.epoch))
+    |> Kernel.++(for {_writer, epoch} <- [state.record.given, state.record.accepted], do: epoch)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  # A main announced while this writer holds the token: whose is it?
+  defp check_stale(state, from, %Message.Written{pack: pack} = written) do
+    with {:ok, ref} <- received(state, from, state.config.main, written),
+         {:ok, %Token{} = theirs} <- History.holder(state.git_repo, ref),
+         true <- loses?(state, theirs, pack == nil) do
+      stale(state, ref)
+    else
+      _holds -> state
+    end
+  end
+
+  # A higher epoch wins; at one epoch, the takeover the git server got first
+  # (`server?`: read from it), else the smaller writer id.
+  defp loses?(
+         %{record: %{token: %Token{epoch: mine}}} = state,
+         %Token{holder: holder, epoch: theirs},
+         server?
+       ) do
+    holder != writer(state) and
+      (theirs > mine or (theirs == mine and (server? or holder < writer(state))))
+  end
+
+  # main refused at the remote: fetched, a stale holder maybe.
+  defp remote_stale(state) do
+    with {:ok, _sha} <-
+           GitRepo.fetch_ref(
+             state.git_repo,
+             state.config.remote,
+             state.config.main,
+             git_opts(state)
+           ),
+         ref = "refs/remotes/#{state.config.remote}/#{state.config.main}",
+         {:ok, %Token{} = theirs} <- History.holder(state.git_repo, ref),
+         true <- loses?(state, theirs, true) do
+      stale(state, ref)
+    else
+      _other ->
+        Logger.error("push of main of #{state.prefix} refused, its holder not found stale")
+        state
+    end
+  end
+
+  # This writer's token was taken over: its commits on main since the last
+  # one `ref` (the new holder's main) has, or since its own fence when
+  # unknown, go to its writer branch, rebuilt on main; main is reset.
+  # Nothing is lost: what its writer branch had of its own is kept at
+  # refs/gitstore/stale/<epoch>.
+  defp stale(state, ref) do
+    %Token{epoch: epoch, fence: fence} = state.record.token
+    me = writer(state)
+    branch = "refs/heads/" <> branch(state)
+
+    result =
+      lock(state, fn ->
+        {:ok, old} = GitRepo.resolve(state.git_repo, state.config.main)
+        keep_branch(state, branch, epoch)
+
+        with :ok <- ensure_branch(state),
+             {:ok, checkout} <- writer_git_repo(state),
+             :ok <- GitRepo.reset_branch(checkout, branch(state), old),
+             :ok <- GitRepo.reset_branch(state.git_repo, state.config.main, ref || fence),
+             :ok <- to_writer(state),
+             do: rebuild(state)
+      end)
+
+    case result do
+      {:error, {:conflict, sha, paths, _left}} ->
+        Consensus.publish(state.service, state.prefix, {:conflict, me, sha, paths})
+
+      _other ->
+        :ok
+    end
+
+    state = write_record(state, %{state.record | token: nil, given: nil})
+    Consensus.publish(state.service, state.prefix, {:token_lost, epoch})
+    announce_branch(%{state | handing: nil, asking: nil})
+  end
+
+  defp keep_branch(state, branch, epoch) do
+    with {:ok, sha} <- GitRepo.resolve(state.git_repo, branch),
+         {:ok, [_ | _]} <- GitRepo.commits(state.git_repo, state.config.main, branch) do
+      ref = "refs/gitstore/stale/#{epoch}"
+      {:ok, repo} = Egit.open(state.git_repo.path)
+      Egit.run(repo, :ref_set, [ref, sha, true])
+    end
+  end
+
+  # The writer branch's checkout, its worktree made if absent.
+  defp writer_git_repo(state) do
+    case worktree(state) do
+      nil ->
+        {:ok, state.git_repo}
+
+      path ->
+        with :ok <- to_writer(state), do: {:ok, %GitRepo{path: path}}
     end
   end
 

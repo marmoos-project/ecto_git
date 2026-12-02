@@ -721,16 +721,21 @@ defmodule GitStore.GitRepo do
   are left as they were, and the result is `{:error, {:conflict, sha,
   paths, left}}`: the commit, its paths, and the commits not rebuilt, that
   one first. A commit that changes nothing on `onto` is dropped too.
+
+  `trailers.(sha)` gives the trailers added to each commit replayed (none
+  by default), e.g. one keeping its original id.
   """
-  @spec rebuild(t(), String.t(), (sha() -> boolean())) :: {:ok, sha()} | {:error, error()}
-  def rebuild(%__MODULE__{} = git_repo, onto, drop?) when is_function(drop?, 1) do
+  @spec rebuild(t(), String.t(), (sha() -> boolean()), (sha() -> [trailer()])) ::
+          {:ok, sha()} | {:error, error()}
+  def rebuild(%__MODULE__{} = git_repo, onto, drop?, trailers \\ fn _sha -> [] end)
+      when is_function(drop?, 1) and is_function(trailers, 1) do
     with_repo(git_repo, fn repo ->
       with {:ok, _branch} <- current_branch(git_repo.path),
            {:ok, tip} <- commit_of(repo, "HEAD"),
            {:ok, onto} <- commit_of(repo, onto),
            {:ok, commits} <- since(repo, tip, onto),
            :ok <- git_ok(repo, :reset, [:hard, onto]) do
-        commits |> Enum.reject(drop?) |> replay(repo, tip)
+        commits |> Enum.reject(drop?) |> replay(repo, tip, trailers)
       end
     end)
   end
@@ -743,11 +748,11 @@ defmodule GitStore.GitRepo do
     end
   end
 
-  defp replay(commits, repo, tip) do
+  defp replay(commits, repo, tip, trailers) do
     commits
     |> Enum.with_index()
     |> Enum.reduce_while(:ok, fn {sha, i}, :ok ->
-      case pick(repo, sha, []) do
+      case pick(repo, sha, trailers.(sha)) do
         {:ok, _new} ->
           {:cont, :ok}
 

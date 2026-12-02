@@ -523,6 +523,29 @@ from its server refusing its push to `main`. It then:
 Its commits are then integrated like any writer's: `:forbid` paths always
 by hand.
 
+As built (22.8):
+
+- `:takeover_after` and a `:clock` option (tests). The first unreachable
+  claim to the holder `main` names is `unreachable` in the record, cleared
+  by any answer from it; `{:takeover_possible, holder, since}` is published
+  when a claim ends `:unreachable` past the delay. `take_over/2` answers
+  `{:error, :too_early}` (writing nothing), `:holder` or `:no_holder`
+  otherwise; its epoch is one above the highest in `main`'s history and
+  the record.
+- A holder finds itself stale from an announced `main` (`Message.Written`)
+  whose holder wins by the tie rule (read from the git server: it got that
+  one first; from a pack: the smaller writer id), from a `not_holder`
+  naming a higher epoch, or from its push of `main` refused at the remote
+  (it fetches `main` and compares). Its writer branch is set to its old
+  `main` and rebuilt on the new one (on its own fence when the new `main`
+  is not at hand); what that branch had of its own before is kept at
+  `refs/gitstore/stale/<epoch>`.
+- Integration stops on any `:forbid` path (§7.2), whoever wrote it.
+- A writer commit keeps its identity through rebuilds of its branch: a
+  rebuild adds `GitStore-Origin: <first sha>`, and `GitStore-Integrated`
+  names that. Without it, a commit rebuilt between a conflict and its
+  `resolve/5` was never dropped from its writer's branch.
+
 ## 8. Events (pubsub)
 
 `GitStore.Consensus.subscribe(service, prefix)` (and `:all`), on a

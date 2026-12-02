@@ -61,6 +61,9 @@ defmodule GitStore.Consensus do
       `intent/3` may be given, found by prefix (`<name>-<id>`); `[]`
     * `:idle_timeout` - ms after which a repository's server, with nothing
       in flight, stops; `60_000`
+    * `:takeover_after` - ms of unreachable claims after which the holder
+      may be taken over (`take_over/2`), `86_400_000` (a day)
+    * `:clock` - the current time, `&DateTime.utc_now/0`: for tests
 
   ## Writing
 
@@ -103,6 +106,21 @@ defmodule GitStore.Consensus do
   `main` when the holder announces it: their `main` moves to the holder's,
   and their branch is rebuilt on it (`GitStore.GitRepo.rebuild/3`),
   dropping what was integrated.
+
+  ## Takeover
+
+  A holder out of reach keeps its token: nobody gets it, until a user takes
+  it over (`take_over/2`) once claims have found it unreachable for
+  `:takeover_after`; `{:takeover_possible, holder, since}` tells the
+  consumer when. Two writers may then each believe they hold it: the old
+  holder, until it learns of the takeover from an announced `main` with a
+  higher epoch, a peer's `not_holder`, or its push of `main` refused. Two
+  takeovers at one epoch: the one the git server got first wins, and
+  without a server, the smaller writer id. The loser is a **stale holder**:
+  its commits since the last one `main` has move to its writer branch, its
+  `main` is reset, its token dropped, and `{:token_lost, epoch}` published.
+  Its commits are then integrated as any writer's, `:forbid` paths always
+  by a person (`resolve/5`).
 
   `write/4` asks `intent/3`, moves the checkout as answered, and runs the
   writes in a transaction; with `consensus: MyApp.Consensus` in the Ecto
@@ -185,7 +203,9 @@ defmodule GitStore.Consensus do
     remote: "origin",
     git_opts: [],
     layouts: [],
-    idle_timeout: 60_000
+    idle_timeout: 60_000,
+    takeover_after: 86_400_000,
+    clock: nil
   ]
 
   @doc "Starts the service: see [Options](#module-options)."
@@ -202,7 +222,8 @@ defmodule GitStore.Consensus do
     config = %{
       config
       | branch_name: config.branch_name || (&"writer/#{&1}"),
-        release_policy: config.release_policy || fn _prefix, _claimant -> :refuse end
+        release_policy: config.release_policy || fn _prefix, _claimant -> :refuse end,
+        clock: config.clock || (&DateTime.utc_now/0)
     }
 
     for {key, valid?, what} <- checks(), do: check!(valid?.(config[key]), key, what)
@@ -223,6 +244,8 @@ defmodule GitStore.Consensus do
       {:answer_timeout, positive, "a positive integer"},
       {:offer_timeout, positive, "a positive integer"},
       {:idle_timeout, positive, "a positive integer"},
+      {:takeover_after, &(is_integer(&1) and &1 >= 0), "a non-negative integer"},
+      {:clock, &is_function(&1, 0), "a function returning a DateTime"},
       {:integrate, &(&1 in [:auto, :manual] or is_function(&1, 1)),
        ":auto, :manual or a function of the prefix"},
       {:main, name, "a branch name"},
@@ -392,6 +415,22 @@ defmodule GitStore.Consensus do
           {:ok, [{GitRepo.sha(), GitRepo.sha()}]} | {:error, term()}
   def resolve(service, prefix, writer, commit, how) when how in [:merged, :dropped],
     do: call(service, prefix, {:resolve, writer, commit, how}, :infinity)
+
+  @doc """
+  Takes over the token of the repository `prefix` from a holder that has
+  been out of reach for `:takeover_after`, counted from this writer's
+  first unreachable claim (kept in `.git/config` across restarts, cleared
+  when the holder answers). The consumer asks its user first: changes the
+  old holder made meanwhile may conflict. See [Takeover](#module-takeover).
+
+  A takeover commit on `main` (`consensus: token taken over by <writer>`,
+  `GitStore-Takeover: <old holder>`), at an epoch above the highest this
+  writer has seen; it holds the token from then on. `{:error,
+  :too_early}` before `:takeover_after`, writing nothing; `{:error,
+  :holder}` when it holds the token already.
+  """
+  @spec take_over(service(), String.t()) :: {:ok, Token.t()} | {:error, term()}
+  def take_over(service, prefix), do: call(service, prefix, :take_over, :infinity)
 
   @doc """
   Announces again what this writer has of the repository `prefix` to the
