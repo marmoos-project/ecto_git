@@ -5,6 +5,13 @@ function or behaviour a consumer relies on is removed or changed, the patch
 version for additions, fixes and dependency bumps. How to release:
 [docs/releases.md](docs/releases.md).
 
+## 0.2.1
+
+Tests only, no library change: the library is the same as 0.2.0's, and
+`mix.exs` still says `0.2.0` at this tag. The consensus integration tests
+wait for a whole follow (main, then the rebuilt writer branch) instead of
+racing it, and the test suite compiles without type warnings.
+
 ## 0.2.0
 
 **The consensus**, opt-in: at most one writer of a repository writes its
