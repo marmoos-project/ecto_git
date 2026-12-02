@@ -5,6 +5,17 @@ defmodule GitStore.Consensus.TransportTest do
   alias GitStore.Consensus.Message
   alias GitStore.Consensus.Transport.Local
 
+  defmodule Repo do
+    use Ecto.Repo, otp_app: :git_store, adapter: GitStore.Adapter
+  end
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    start_supervised!({Repo, path: Path.join(dir, "repos"), flat: true})
+    :ok
+  end
+
   @sha String.duplicate("a", 40)
   @fence String.duplicate("b", 40)
 
@@ -18,7 +29,7 @@ defmodule GitStore.Consensus.TransportTest do
     {writer, service} = names(name)
 
     start_supervised!(
-      {Consensus, name: service, writer: writer, transports: transports},
+      {Consensus, name: service, repo: Repo, writer: writer, transports: transports},
       id: service
     )
 
@@ -234,10 +245,14 @@ defmodule GitStore.Consensus.TransportTest do
     {writer, service} = names("opts")
 
     for opts <- [
-          [name: service, writer: "a b"],
-          [name: "service", writer: writer],
-          [writer: writer],
-          [name: service, writer: writer, other: 1]
+          [name: service, repo: Repo, writer: "a b"],
+          [name: "service", repo: Repo, writer: writer],
+          [repo: Repo, writer: writer],
+          [name: service, writer: writer],
+          [name: service, repo: Repo, writer: writer, other: 1],
+          [name: service, repo: Repo, writer: writer, claim_wait: 0],
+          [name: service, repo: Repo, writer: writer, writer_checkout: :worktree],
+          [name: service, repo: Repo, writer: writer, release_policy: fn -> :accept end]
         ],
         do: assert_raise(ArgumentError, fn -> Consensus.start_link(opts) end)
   end

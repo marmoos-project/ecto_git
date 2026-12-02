@@ -434,6 +434,45 @@ defmodule GitStore.GitRepo do
   end
 
   @doc """
+  The commit `rev` names (a commit id, a branch, a ref), as a full id.
+  `{:error, {:not_found, rev}}` if none.
+  """
+  @spec resolve(t(), String.t()) :: {:ok, sha()} | {:error, error()}
+  def resolve(%__MODULE__{} = git_repo, rev) when is_binary(rev),
+    do: with_repo(git_repo, &commit_of(&1, rev))
+
+  @doc """
+  Moves the local branch `branch` to `rev`, created if absent, whatever it
+  pointed at: forced, as `git branch -f`. When `branch` is the one checked
+  out, the index and working tree are reset to it too, as `git reset
+  --hard`: changes not committed are lost.
+  """
+  @spec reset_branch(t(), String.t(), String.t()) :: :ok | {:error, error()}
+  def reset_branch(%__MODULE__{path: path} = git_repo, branch, rev) when is_binary(branch) do
+    with_repo(git_repo, fn repo ->
+      with {:ok, sha} <- commit_of(repo, rev) do
+        case current_branch(path) do
+          {:ok, ^branch} -> git_ok(repo, :reset, [:hard, sha])
+          _other -> git_ok(repo, :ref_set, ["refs/heads/#{branch}", sha, true])
+        end
+      end
+    end)
+  end
+
+  @doc """
+  Adds a linked worktree at `path` with the local branch `branch` checked
+  out, as `git worktree add <path> <branch>`: a working tree of its own,
+  read and written as a repository (`GitStore.Adapter`), its commits going
+  to `branch`. `path` must not exist, or be empty; `branch` must exist and
+  not be checked out elsewhere.
+  """
+  @spec add_worktree(t(), String.t(), Path.t()) :: :ok | {:error, error()}
+  def add_worktree(%__MODULE__{} = git_repo, branch, path) when is_binary(branch) do
+    name = String.replace(branch, ~r/[^A-Za-z0-9._-]/, "-")
+    with_repo(git_repo, &git_ok(&1, :worktree_add, [name, path, branch]))
+  end
+
+  @doc """
   Checks out the local branch `branch`: the working tree and HEAD move to
   it. Changes not committed that the switch would overwrite make it fail,
   leaving everything as it was. `{:error, {:not_found, branch}}` if there

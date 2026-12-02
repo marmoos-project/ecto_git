@@ -30,7 +30,7 @@ defmodule GitStore.MixProject do
       # Pinned to a commit of egit's `mob` branch, so that a tag of git_store
       # fixes the libgit2 it was tested with (docs/releases.md). Consumers
       # override egit with the same commit.
-      {:egit, github: "marmoos-project/egit", ref: "66bb74796aa7f6a9f294445912d306420e1a6fc2"},
+      {:egit, github: "marmoos-project/egit", ref: "6dc4b6758b66c5836d244ca0244135362599774b"},
       {:yaml_elixir, "~> 2.12"},
       {:ymlr, "~> 5.1"},
       {:mime, "~> 2.0"},

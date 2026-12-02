@@ -228,6 +228,7 @@ defmodule GitStore.Consensus.TokenTest do
       record = %Record{
         token: token(git_repo, "device-a", 7, fence),
         given: {"device-b", 8},
+        accepted: {"device-c", 3},
         unreachable_since: since
       }
 
@@ -239,6 +240,7 @@ defmodule GitStore.Consensus.TokenTest do
                gitstore.consensus.epoch 7
                gitstore.consensus.fence #{fence}
                gitstore.consensus.given device-b 8
+               gitstore.consensus.accepted device-c 3
                gitstore.consensus.unreachable 2026-12-02T10:00:00Z
                """
 
@@ -313,7 +315,9 @@ defmodule GitStore.Consensus.TokenTest do
             %Record{token: token(git_repo, "device-a", 0, fence)},
             %Record{token: token(git_repo, "device-a", 1, "HEAD")},
             %Record{given: {"device-b", 0}},
-            %Record{given: {"", 2}}
+            %Record{given: {"", 2}},
+            %Record{accepted: {"device-c", 0}},
+            %Record{accepted: "device-c"}
           ],
           do: assert_raise(ArgumentError, fn -> Record.write(git_repo, record) end)
 

@@ -180,6 +180,7 @@ renaming either of them.
       epoch = 7
       fence = <sha>
       given = device-… 8       ; a handover sent and not yet confirmed (§6.2)
+      accepted = device-… 8    ; an offer accepted, its grant not received (§6.2)
       unreachable = <time>     ; the first unreachable claim, UTC (§7.4)
   ```
 
@@ -326,7 +327,9 @@ holder A                                   claimant B
 - **Recovery of a lost `grant`**: B, having accepted, asks A again
   (`{:grant?, n+1}`) whenever it reaches it; A answers from its `given`
   record, kept until B confirms (`{:granted, n+1}`), for as long as it
-  takes.
+  takes. B asks every `:claim_ttl`, and records `accepted = A n+1` before
+  sending `accept`, so it asks again after a restart. A `grant?` reaching
+  A while the offer is still open stands for the lost `accept`.
 - **An offer that gets no `accept`** within `:offer_timeout` (default
   60 s) is cancelled: A commits `token kept, epoch n+2` on `main` and goes
   on. B, not holding yet, cannot have written `main`; a late `accept` of
@@ -524,15 +527,35 @@ children = [
    answer_timeout: 600_000,
    offer_timeout: 60_000,
    takeover_after: 86_400_000,
-   integrate: :auto}
+   integrate: :auto,
+   main: "main",
+   remote: "origin",
+   git_opts: [],
+   layouts: [MyApp.Ship],
+   idle_timeout: 60_000}
 ]
 ```
+
+(22.5) `:repo` is required; `:main` names the branch the token guards (a
+repository created by libgit2 without `init.defaultBranch` has `master`);
+`:remote` is where a `:git_remote` transport's commits go; `:git_opts` are
+`GitStore.GitRepo`'s network options, or a function of the prefix;
+`:layouts` let `intent/3` take paths. `release_policy` refuses by default.
+`takeover_after` is 22.8's.
 
 - A supervisor: the `Registry` of §8, and a `DynamicSupervisor` of one
   `GitStore.Consensus.RepoServer` per repository in use, started on demand
   and stopped when idle. It holds that repository's token, `given` record,
   claim cache and claim in flight, and serialises what moves its checkout
-  (handovers, integration, rebases) against the root's transaction lock.
+  (handovers, integration, rebases) against the root's transaction lock:
+  it runs them in a transaction of `:repo`, so `intent/3` raises inside
+  one. An inbound message for a repository checked out here starts its
+  server.
+- A claim goes to the holder `main` names (or the writer this one gave the
+  token to); with none, it is broadcast, and nobody answering within
+  `:claim_wait` is `:unreachable`. A `not_holder` hint is followed once.
+  While the holder hands the token over, its own intents answer
+  `:pending`.
 - Network operations go through `GitStore.GitRepo` and its worker, with
   the same `:timeout`, `:credentials`, `:headers`, `:lfs_transfer`
   options.

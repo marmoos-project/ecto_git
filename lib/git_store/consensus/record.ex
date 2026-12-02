@@ -9,6 +9,7 @@ defmodule GitStore.Consensus.Record do
       epoch = 7
       fence = <sha>
       given = device-b 8         ; a handover sent and not yet confirmed
+      accepted = device-a 8      ; an offer accepted, its grant not received
       unreachable = 2026-12-02T10:00:00Z
   ```
 
@@ -16,6 +17,9 @@ defmodule GitStore.Consensus.Record do
       and `fence`, all three or none)
     * `given` - a handover this writer sent and that its receiver has not
       confirmed yet: the receiver and the epoch given
+    * `accepted` - an offer this writer accepted and whose grant it has not
+      received yet: the giver and the epoch offered. It does not hold the
+      token, and asks the giver again until it has the grant
     * `unreachable_since` - when a claim of this writer first found the
       holder unreachable, for the takeover delay
 
@@ -26,16 +30,17 @@ defmodule GitStore.Consensus.Record do
   alias GitStore.Consensus.Token
   alias GitStore.GitRepo
 
-  defstruct token: nil, given: nil, unreachable_since: nil
+  defstruct token: nil, given: nil, accepted: nil, unreachable_since: nil
 
   @type t :: %__MODULE__{
           token: Token.t() | nil,
           given: {Token.writer(), pos_integer()} | nil,
+          accepted: {Token.writer(), pos_integer()} | nil,
           unreachable_since: DateTime.t() | nil
         }
 
   @section "gitstore.consensus."
-  @keys ~w(holder epoch fence given unreachable)
+  @keys ~w(holder epoch fence given accepted unreachable)
 
   @doc """
   The record of the repository checked out in `git_repo`: an empty one
@@ -49,9 +54,10 @@ defmodule GitStore.Consensus.Record do
   def read(%GitRepo{} = git_repo) do
     with {:ok, values} <- values(git_repo),
          {:ok, token} <- token(git_repo, values),
-         {:ok, given} <- given(values["given"]),
+         {:ok, given} <- pair("given", values["given"]),
+         {:ok, accepted} <- pair("accepted", values["accepted"]),
          {:ok, since} <- since(values["unreachable"]) do
-      {:ok, %__MODULE__{token: token, given: given, unreachable_since: since}}
+      {:ok, %__MODULE__{token: token, given: given, accepted: accepted, unreachable_since: since}}
     end
   end
 
@@ -81,15 +87,15 @@ defmodule GitStore.Consensus.Record do
     end
   end
 
-  defp given(nil), do: {:ok, nil}
+  defp pair(_key, nil), do: {:ok, nil}
 
-  defp given(value) do
+  defp pair(key, value) do
     with [writer, epoch] <- String.split(value, " ", trim: true),
-         {:ok, writer} <- writer("given", writer),
-         {:ok, epoch} <- epoch("given", epoch) do
+         {:ok, writer} <- writer(key, writer),
+         {:ok, epoch} <- epoch(key, epoch) do
       {:ok, {writer, epoch}}
     else
-      _invalid -> {:error, {:invalid, "given", value}}
+      _invalid -> {:error, {:invalid, key, value}}
     end
   end
 
@@ -140,9 +146,13 @@ defmodule GitStore.Consensus.Record do
   @spec clear(GitRepo.t()) :: :ok | {:error, GitRepo.error()}
   def clear(%GitRepo{} = git_repo), do: write(git_repo, %__MODULE__{})
 
-  defp entries!(%__MODULE__{token: token, given: given, unreachable_since: since}) do
-    token_entries!(token) ++
-      [{"given", given_entry!(given)}, {"unreachable", since_entry!(since)}]
+  defp entries!(%__MODULE__{} = record) do
+    token_entries!(record.token) ++
+      [
+        {"given", pair_entry!("given", record.given)},
+        {"accepted", pair_entry!("accepted", record.accepted)},
+        {"unreachable", since_entry!(record.unreachable_since)}
+      ]
   end
 
   defp token_entries!(nil), do: [{"holder", nil}, {"epoch", nil}, {"fence", nil}]
@@ -154,14 +164,16 @@ defmodule GitStore.Consensus.Record do
     [{"holder", holder}, {"epoch", Integer.to_string(epoch)}, {"fence", fence}]
   end
 
-  defp given_entry!(nil), do: nil
+  defp pair_entry!(_key, nil), do: nil
 
-  defp given_entry!({writer, epoch} = given) do
+  defp pair_entry!(key, {writer, epoch} = pair) do
     unless Token.writer?(writer) and epoch?(epoch),
-      do: raise(ArgumentError, "invalid given: #{inspect(given)}")
+      do: raise(ArgumentError, "invalid #{key}: #{inspect(pair)}")
 
     "#{writer} #{epoch}"
   end
+
+  defp pair_entry!(key, pair), do: raise(ArgumentError, "invalid #{key}: #{inspect(pair)}")
 
   defp since_entry!(nil), do: nil
 
