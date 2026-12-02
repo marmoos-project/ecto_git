@@ -332,4 +332,216 @@ defmodule GitStore.GitRepoTest do
       assert message =~ "boom"
     end
   end
+
+  describe "trailers/1 and with_trailers/2" do
+    test "read the last paragraph's Key: value lines" do
+      assert GitRepo.trailers("a\n\nb\n\nGitStore-Epoch: 3\nGitStore-Writer: w\n") ==
+               [{"GitStore-Epoch", "3"}, {"GitStore-Writer", "w"}]
+
+      # A subject alone, or a paragraph with another line, is no trailer.
+      assert GitRepo.trailers("Fix: something\n") == []
+      assert GitRepo.trailers("a\n\nGitStore-Epoch: 3\nnot a trailer\n") == []
+      assert GitRepo.trailers("") == []
+    end
+
+    test "add after the trailers, or in a paragraph of their own" do
+      assert GitRepo.with_trailers("a\n", []) == "a\n"
+      assert GitRepo.with_trailers("a", [{"K", "v"}]) == "a\n\nK: v\n"
+      assert GitRepo.with_trailers("a\n\nK: v\n", [{"L", "w"}]) == "a\n\nK: v\nL: w\n"
+
+      assert GitRepo.trailers(GitRepo.with_trailers("a\n", [{"K", "v"}, {"K", "w"}])) ==
+               [{"K", "v"}, {"K", "w"}]
+    end
+  end
+
+  describe "branches, cherry-picks and packs" do
+    # Two writers' clones of origin, each with its own signature.
+    setup %{tmp_dir: dir, origin: origin} do
+      %{writer: clone!(dir, origin, "writer"), holder: clone!(dir, origin, "holder")}
+    end
+
+    defp clone!(dir, origin, name) do
+      path = Path.join(dir, name)
+      git!(dir, ["clone", "-q", origin, path])
+      git!(path, ["config", "user.name", String.capitalize(name)])
+      git!(path, ["config", "user.email", "#{name}@example.invalid"])
+      {:ok, git_repo} = GitRepo.read(path)
+      git_repo
+    end
+
+    # A commit by the repository's own signature, its author date in the past.
+    defp commit_as!(%GitRepo{path: path}, file, content, message) do
+      File.write!(Path.join(path, file), content)
+      {_out, 0} = System.cmd("git", ["add", file], cd: path)
+
+      {_out, 0} =
+        System.cmd("git", ["commit", "-q", "-m", message],
+          cd: path,
+          env: [{"GIT_AUTHOR_DATE", "1700000000 +0200"}]
+        )
+
+      sha!(path)
+    end
+
+    defp sha!(path, rev \\ "HEAD"), do: path |> git!(["rev-parse", rev]) |> String.trim()
+
+    defp format!(path, format, rev \\ "HEAD"),
+      do: path |> git!(["log", "-1", "--format=#{format}", rev]) |> String.trim()
+
+    defp clean?(path), do: git!(path, ["status", "--porcelain"]) == ""
+
+    # writer's commit reaches holder as a pack, kept as a peer ref.
+    defp send!(writer, holder, sha, file) do
+      assert {:ok, %{objects: n}} = GitRepo.pack(writer, {sha!(holder.path), sha}, file)
+      ref = "refs/remotes/peer/writer/main"
+      assert {:ok, %{objects: ^n}} = GitRepo.unpack(holder, file, {ref, sha})
+      ref
+    end
+
+    test "a commit reaches another clone through pack/3 and unpack/3 alone",
+         %{tmp_dir: dir, writer: writer, holder: holder} do
+      for %{path: path} <- [writer, holder], do: git!(path, ["remote", "remove", "origin"])
+      head = sha!(holder.path)
+      sha = commit_as!(writer, "log.md", "log\n", "log")
+
+      ref = send!(writer, holder, sha, Path.join(dir, "sent.pack"))
+
+      assert sha!(holder.path, ref) == sha
+      assert format!(holder.path, "%s", ref) == "log"
+      assert sha!(holder.path) == head
+      assert clean?(holder.path)
+
+      # Sent again, the ref is replaced, not refused.
+      assert {:ok, _} = GitRepo.unpack(holder, Path.join(dir, "sent.pack"), {ref, sha})
+    end
+
+    test "a corrupt pack is an error, and sets no ref", %{tmp_dir: dir, holder: holder} do
+      file = Path.join(dir, "bad.pack")
+      File.write!(file, "PACK garbage")
+      ref = "refs/remotes/peer/writer/main"
+
+      assert {:error, {:git, _}} = GitRepo.unpack(holder, file, {ref, sha!(holder.path)})
+      assert {"", 1} = System.cmd("git", ["rev-parse", "-q", "--verify", ref], cd: holder.path)
+    end
+
+    test "a cherry-pick keeps its author and gets its trailers",
+         %{tmp_dir: dir, writer: writer, holder: holder} do
+      sha = commit_as!(writer, "log.md", "log\n", "log\n\nGitStore-Writer: w\n")
+      send!(writer, holder, sha, Path.join(dir, "sent.pack"))
+
+      assert {:ok, new} = GitRepo.cherry_pick(holder, sha, [{"GitStore-Integrated", "w/#{sha}"}])
+      assert new == sha!(holder.path)
+
+      assert format!(holder.path, "%an|%ae|%at|%ai|%cn") ==
+               "Writer|writer@example.invalid|1700000000|2023-11-15 00:13:20 +0200|Holder"
+
+      assert GitRepo.trailers(format!(holder.path, "%B")) ==
+               [{"GitStore-Writer", "w"}, {"GitStore-Integrated", "w/#{sha}"}]
+
+      assert clean?(holder.path)
+      # Picked again, it changes nothing.
+      assert {:ok, nil} = GitRepo.cherry_pick(holder, sha)
+    end
+
+    test "a conflicting cherry-pick reports its paths and changes nothing",
+         %{tmp_dir: dir, writer: writer, holder: holder} do
+      head = commit_as!(holder, "meta.md", "holder\n", "holder's meta")
+      File.write!(Path.join(writer.path, "new.md"), "new\n")
+      git!(writer.path, ["add", "new.md"])
+      sha = commit_as!(writer, "meta.md", "writer\n", "writer's meta")
+      send!(writer, holder, sha, Path.join(dir, "sent.pack"))
+
+      assert {:error, {:conflict, ["meta.md"]}} = GitRepo.cherry_pick(holder, sha)
+      assert sha!(holder.path) == head
+      assert clean?(holder.path)
+      refute File.exists?(Path.join(holder.path, "new.md"))
+      refute File.exists?(Path.join([holder.path, ".git", "CHERRY_PICK_HEAD"]))
+
+      # The next one is not refused.
+      other = commit_as!(writer, "other.md", "o\n", "other")
+      send!(writer, holder, other, Path.join(dir, "other.pack"))
+      assert {:ok, _} = GitRepo.cherry_pick(holder, other)
+    end
+
+    test "a writer branch is created, rebuilt on a moved main dropping an integrated commit, " <>
+           "and force-pushed",
+         %{origin: origin, seed: seed, writer: writer} do
+      main = sha!(writer.path)
+      assert :ok = GitRepo.create_branch(writer, "writer/w", "main")
+      assert {:error, {:exists, "writer/w"}} = GitRepo.create_branch(writer, "writer/w", "main")
+      assert {:ok, "main"} = GitRepo.current_branch(writer.path)
+
+      assert :ok = GitRepo.checkout_branch(writer, "writer/w")
+      assert {:ok, "writer/w"} = GitRepo.current_branch(writer.path)
+      integrated = commit_as!(writer, "a.md", "a\n", "a")
+      kept = commit_as!(writer, "b.md", "b\n", "b")
+      assert :ok = GitRepo.push_branch(writer, "writer/w")
+      assert sha!(origin, "writer/w") == kept
+
+      # The holder integrates the first one and moves main on.
+      git!(seed, ["fetch", "-q", "origin"])
+      git!(seed, ["cherry-pick", integrated])
+      commit!(seed, "c.md", "c\n", "c")
+      git!(seed, ["push", "-q", "origin", "HEAD:main"])
+      moved = sha!(seed)
+
+      assert {:ok, ^moved} = GitRepo.fetch_ref(writer, nil, "main")
+      assert {:ok, tip} = GitRepo.rebuild(writer, "origin/main", &(&1 == integrated))
+      assert tip == sha!(writer.path)
+      assert log(writer.path) == ["b", "c", "a", "meta"]
+      assert sha!(writer.path, "HEAD~1") == moved
+      assert format!(writer.path, "%an|%at") == "Writer|1700000000"
+      assert {:ok, "writer/w"} = GitRepo.current_branch(writer.path)
+      assert clean?(writer.path)
+      assert main != moved
+
+      # Not a fast-forward: refused, unless forced.
+      assert {:error, {:git, message}} = GitRepo.push_branch(writer, "writer/w")
+      assert message =~ "non-fastforward"
+      assert :ok = GitRepo.push_branch(writer, "writer/w", nil, force: true)
+      assert sha!(origin, "writer/w") == tip
+      assert {:ok, ^tip} = GitRepo.fetch_ref(writer, nil, "writer/w")
+      refute kept == tip
+    end
+
+    test "a rebuild stops at the first conflict, the branch left as it was",
+         %{seed: seed, writer: writer} do
+      :ok = GitRepo.create_branch(writer, "writer/w", "main")
+      :ok = GitRepo.checkout_branch(writer, "writer/w")
+      first = commit_as!(writer, "a.md", "a\n", "a")
+      conflicting = commit_as!(writer, "meta.md", "writer\n", "meta by writer")
+      last = commit_as!(writer, "b.md", "b\n", "b")
+
+      commit!(seed, "meta.md", "seed\n", "meta by seed")
+      git!(seed, ["push", "-q", "origin", "HEAD:main"])
+      {:ok, _} = GitRepo.fetch_ref(writer, nil, "main")
+
+      assert {:error, {:conflict, ^conflicting, ["meta.md"], [^conflicting, ^last]}} =
+               GitRepo.rebuild(writer, "origin/main", fn _sha -> false end)
+
+      assert sha!(writer.path) == last
+      assert sha!(writer.path, "HEAD~2") == first
+      assert clean?(writer.path)
+    end
+
+    test "errors", %{tmp_dir: dir, uri: uri, writer: writer} do
+      not_out = GitRepo.init(uri)
+      assert {:error, :not_checked_out} = GitRepo.create_branch(not_out, "x", "main")
+      assert {:error, :not_checked_out} = GitRepo.checkout_branch(not_out, "x")
+      assert {:error, :not_checked_out} = GitRepo.push_branch(not_out, "x")
+      assert {:error, :not_checked_out} = GitRepo.fetch_ref(not_out, nil, "x")
+      assert {:error, :not_checked_out} = GitRepo.pack(not_out, {nil, "main"}, "p")
+      assert {:error, :not_checked_out} = GitRepo.unpack(not_out, "p", {"refs/x", "y"})
+
+      assert {:error, {:not_found, "nope"}} = GitRepo.create_branch(writer, "x", "nope")
+      assert {:error, {:not_found, "nope"}} = GitRepo.checkout_branch(writer, "nope")
+      assert {:error, {:not_found, "nope"}} = GitRepo.push_branch(writer, "nope")
+      assert {:error, {:no_remote, "origin/nope"}} = GitRepo.fetch_ref(writer, nil, "nope")
+      assert {:error, {:not_found, _}} = GitRepo.cherry_pick(writer, String.duplicate("1", 40))
+
+      # Everything up to main, with no have.
+      assert {:ok, %{objects: 3}} =
+               GitRepo.pack(writer, {nil, "main"}, Path.join(dir, "all.pack"))
+    end
+  end
 end

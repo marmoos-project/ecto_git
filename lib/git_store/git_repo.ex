@@ -67,6 +67,40 @@ defmodule GitStore.GitRepo do
   `pull/3` fetches, then fast-forwards the current branch to the remote's.
   egit cannot write merge commits, so when both have new commits, the
   working tree is left as it was, and the result is `{:error, :diverged}`.
+
+  ## Branches
+
+  Besides the current branch, a repository may keep others, e.g. a writer's
+  own branch next to `main`. `create_branch/3` makes one at a commit,
+  `checkout_branch/2` switches the working tree to it, `push_branch/4`
+  pushes it by name, forced with `force: true`, and `fetch_ref/4` fetches a
+  remote and returns where one of its branches is. Branches are local
+  operations, except the last two, which take the network options above.
+
+  ## Cherry-picks and trailers
+
+  `cherry_pick/3` applies a commit onto the current branch and commits it
+  with the commit's author (and its time), this repository's signature as
+  committer, and the commit's message with trailers added (`with_trailers/2`).
+  A conflict is `{:error, {:conflict, paths}}`, the working tree left as it
+  was.
+
+  Trailers are `Key: value` lines in the last paragraph of a message, as
+  `git interpret-trailers` writes them: `trailers/1` reads them,
+  `with_trailers/2` adds some.
+
+  `rebuild/3` rebuilds the current branch on another commit: of its commits
+  since they diverged, oldest first, those a predicate says are already
+  there are dropped, the others cherry-picked, then the branch moved. At the
+  first conflict the branch is left as it was.
+
+  ## Packs
+
+  Without a git server both ends reach, commits travel as a pack file.
+  `pack/3` writes the objects from what the receiver has up to a commit;
+  `unpack/3` indexes such a pack into the receiver and sets a ref to the
+  commit sent, as a fetch would (e.g. `refs/remotes/peer/<writer>/main`).
+  The pack file itself is the caller's to send and delete.
   """
   import GitStore.Utils
 
@@ -95,9 +129,18 @@ defmodule GitStore.GitRepo do
           | :detached
           | :diverged
           | {:conflict, [String.t()]}
+          | {:conflict, sha(), [String.t()], left :: [sha()]}
+          | {:exists, String.t()}
+          | {:not_found, String.t()}
           | {:no_remote, String.t()}
           | {:rejected, [{ref :: String.t(), reason :: String.t()}], messages :: [String.t()]}
           | term()
+
+  @typedoc "A full hex commit id."
+  @type sha :: String.t()
+
+  @typedoc ~S(A commit message trailer, `{"GitStore-Epoch", "3"}`.)
+  @type trailer :: {key :: String.t(), value :: String.t()}
 
   @timeout 60_000
   @origin "origin"
@@ -349,6 +392,315 @@ defmodule GitStore.GitRepo do
       {:ok, oid} -> {:ok, oid}
       {:error, _reason} -> {:error, {:no_remote, branch}}
     end
+  end
+
+  @doc """
+  Creates the local branch `branch` at `from`, a commit id or a ref (`"main"`,
+  `"refs/remotes/origin/main"`), without checking it out.
+  `{:error, {:exists, branch}}` if there is one already.
+  """
+  @spec create_branch(t(), String.t(), String.t()) :: :ok | {:error, error()}
+  def create_branch(%__MODULE__{} = git_repo, branch, from) when is_binary(branch) do
+    with_repo(git_repo, fn repo ->
+      ref = "refs/heads/#{branch}"
+
+      with :ok <- absent(repo, ref, branch),
+           {:ok, sha} <- commit_of(repo, from) do
+        git_ok(repo, :ref_set, [ref, sha, false])
+      end
+    end)
+  end
+
+  defp absent(repo, ref, name) do
+    case git(repo, :rev_parse, [ref]) do
+      {:ok, _sha} -> {:error, {:exists, name}}
+      {:error, _reason} -> :ok
+    end
+  end
+
+  defp commit_of(repo, rev) do
+    case git(repo, :rev_parse, ["#{rev}^{commit}"]) do
+      {:ok, sha} -> {:ok, sha}
+      {:error, _reason} -> {:error, {:not_found, rev}}
+    end
+  end
+
+  @doc """
+  Checks out the local branch `branch`: the working tree and HEAD move to
+  it. Changes not committed that the switch would overwrite make it fail,
+  leaving everything as it was. `{:error, {:not_found, branch}}` if there
+  is no such branch.
+  """
+  @spec checkout_branch(t(), String.t()) :: :ok | {:error, error()}
+  def checkout_branch(%__MODULE__{} = git_repo, branch) when is_binary(branch) do
+    with_repo(git_repo, fn repo ->
+      with {:ok, _sha} <- local_branch(repo, branch) do
+        git_ok(repo, :checkout, ["refs/heads/#{branch}", []])
+      end
+    end)
+  end
+
+  defp local_branch(repo, branch) do
+    case git(repo, :rev_parse, ["refs/heads/#{branch}"]) do
+      {:ok, sha} -> {:ok, sha}
+      {:error, _reason} -> {:error, {:not_found, branch}}
+    end
+  end
+
+  @doc """
+  Pushes the local branch `branch` to the branch of the same name on
+  `remote` (as `push/3` chooses it when `nil`), checked out or not, its LFS
+  content first as `push/3` does.
+
+  With `force: true`, the remote branch is replaced even when the push is
+  not a fast-forward (a `+` refspec): a writer's branch rebuilt with
+  `rebuild/3`. Takes `push/3`'s other options.
+  """
+  @spec push_branch(t(), String.t(), String.t() | nil, [opt() | {:force, boolean()}]) ::
+          :ok | {:error, error()}
+  def push_branch(git_repo, branch, remote \\ nil, opts \\ [])
+
+  def push_branch(%__MODULE__{path: nil}, _branch, _remote, _opts),
+    do: {:error, :not_checked_out}
+
+  def push_branch(%__MODULE__{path: path} = git_repo, branch, remote, opts)
+      when is_binary(branch) do
+    {force, opts} = Keyword.pop(opts, :force, false)
+    {timeout, egit_opts} = opts!(opts)
+    lfs_opts = [headers: opts[:headers] || [], lfs_transfer: opts[:lfs_transfer]]
+    refspec = if(force, do: "+", else: "") <> "refs/heads/#{branch}:refs/heads/#{branch}"
+
+    with {:ok, remote} <- remote(git_repo, branch, remote) do
+      url = URI.to_string(Map.fetch!(git_repo.remotes, remote))
+
+      Worker.run(
+        fn ->
+          with {:ok, repo} <- Egit.open(path),
+               {:ok, _sha} <- local_branch(repo, branch),
+               :ok <- GitStore.LFS.upload(repo, path, url, branch, remote, lfs_opts) do
+            Worker.network(repo, :push, [remote, [refspec], egit_opts])
+          end
+        end,
+        timeout
+      )
+    end
+  end
+
+  @doc """
+  Fetches `remote` (`"origin"` when `nil`), then returns the commit its
+  branch `branch` is at, from its remote-tracking ref
+  `refs/remotes/<remote>/<branch>`. The remote's configured refspecs are
+  fetched, which for a cloned remote is all its branches. A branch the
+  remote does not have is `{:error, {:no_remote, "<remote>/<branch>"}}`.
+  Takes the network options.
+  """
+  @spec fetch_ref(t(), String.t() | nil, String.t(), [opt()]) :: {:ok, sha()} | {:error, error()}
+  def fetch_ref(git_repo, remote, branch, opts \\ [])
+
+  def fetch_ref(%__MODULE__{path: nil}, _remote, _branch, _opts), do: {:error, :not_checked_out}
+
+  def fetch_ref(%__MODULE__{path: path} = git_repo, remote, branch, opts)
+      when is_binary(branch) do
+    {timeout, egit_opts} = opts!(opts)
+
+    with {:ok, remote} <- remote(git_repo, branch, remote || @origin) do
+      Worker.run(
+        fn ->
+          with {:ok, repo} <- Egit.open(path),
+               :ok <- Worker.network(repo, :fetch, [remote, egit_opts]) do
+            rev_parse(repo, "refs/remotes/#{remote}/#{branch}")
+          end
+        end,
+        timeout
+      )
+    end
+  end
+
+  @doc """
+  Applies the commit `sha` onto the current branch and commits it: its
+  author and author time kept, this repository's signature
+  (`user.name`, `user.email`) as committer, its message with `trailers`
+  added (`with_trailers/2`). Returns the new commit, or `{:ok, nil}` when
+  the commit changes nothing there (already applied).
+
+  A conflict is `{:error, {:conflict, paths}}`: the working tree, the index
+  and the branch are left as they were.
+  """
+  @spec cherry_pick(t(), sha(), [trailer()]) :: {:ok, sha() | nil} | {:error, error()}
+  def cherry_pick(%__MODULE__{} = git_repo, sha, trailers \\ []) when is_list(trailers) do
+    with_repo(git_repo, fn repo -> pick(repo, sha, trailers) end)
+  end
+
+  defp pick(repo, sha, trailers) do
+    with {:ok, author, message} <- author(repo, sha) do
+      case Egit.run(repo, :cherry_pick, [sha]) do
+        {:ok, :ok} ->
+          git(repo, :commit, [with_trailers(message, trailers), [author: author]])
+
+        {:ok, {:conflict, paths}} ->
+          with :ok <- git_ok(repo, :reset, [:hard, "HEAD"]), do: {:error, {:conflict, paths}}
+
+        other ->
+          error(other)
+      end
+    end
+  end
+
+  # The author, with the author's time from the raw header: commit_lookup's
+  # time is the committer's, which differs for a commit already picked once.
+  @author ~r/^author (.*) <(.*)> (-?\d+) ([+-])(\d\d)(\d\d)$/m
+
+  defp author(repo, sha) do
+    with {:ok, %{header: header, message: message}} <-
+           Egit.run(repo, :commit_lookup, [sha, [:header, :message]]),
+         [name, email, time, sign, hours, minutes] <-
+           Regex.run(@author, header, capture: :all_but_first) do
+      offset = String.to_integer(hours) * 3600 + String.to_integer(minutes) * 60
+      offset = if sign == "-", do: -offset, else: offset
+      {:ok, {name, email, String.to_integer(time), offset}, message}
+    else
+      _error -> {:error, {:not_found, sha}}
+    end
+  end
+
+  @doc """
+  Rebuilds the current branch on `onto`, a commit id or a ref: its commits
+  since it diverged from `onto`, oldest first, are dropped when
+  `drop?.(sha)` is true (already in `onto`, e.g. integrated), and
+  cherry-picked onto `onto` otherwise, keeping their messages and authors;
+  then the branch is moved there. Returns the branch's new commit.
+
+  At the first commit that conflicts, the branch, index and working tree
+  are left as they were, and the result is `{:error, {:conflict, sha,
+  paths, left}}`: the commit, its paths, and the commits not rebuilt, that
+  one first. A commit that changes nothing on `onto` is dropped too.
+  """
+  @spec rebuild(t(), String.t(), (sha() -> boolean())) :: {:ok, sha()} | {:error, error()}
+  def rebuild(%__MODULE__{} = git_repo, onto, drop?) when is_function(drop?, 1) do
+    with_repo(git_repo, fn repo ->
+      with {:ok, _branch} <- current_branch(git_repo.path),
+           {:ok, tip} <- commit_of(repo, "HEAD"),
+           {:ok, onto} <- commit_of(repo, onto),
+           {:ok, commits} <- since(repo, tip, onto),
+           :ok <- git_ok(repo, :reset, [:hard, onto]) do
+        commits |> Enum.reject(drop?) |> replay(repo, tip)
+      end
+    end)
+  end
+
+  # The commits of tip not in onto, oldest first.
+  defp since(repo, tip, onto) do
+    case Egit.run(repo, :rev_list, [[tip, "^" <> onto], [:topo_order, :reverse]]) do
+      {:ok, commits} when is_list(commits) -> {:ok, commits}
+      other -> error(other)
+    end
+  end
+
+  defp replay(commits, repo, tip) do
+    commits
+    |> Enum.with_index()
+    |> Enum.reduce_while(:ok, fn {sha, i}, :ok ->
+      case pick(repo, sha, []) do
+        {:ok, _new} ->
+          {:cont, :ok}
+
+        {:error, {:conflict, paths}} ->
+          {:halt, restore(repo, tip, {:conflict, sha, paths, Enum.drop(commits, i)})}
+
+        {:error, reason} ->
+          {:halt, restore(repo, tip, reason)}
+      end
+    end)
+    |> case do
+      :ok -> commit_of(repo, "HEAD")
+      error -> error
+    end
+  end
+
+  defp restore(repo, tip, reason) do
+    with :ok <- git_ok(repo, :reset, [:hard, tip]), do: {:error, reason}
+  end
+
+  @trailer ~r/^([A-Za-z0-9][A-Za-z0-9-]*):[ \t]*(.*)$/
+
+  @doc """
+  The trailers of a commit message: the `Key: value` lines of its last
+  paragraph, when every line of it is one and it is not the only one (a
+  subject is never trailers). In order, repeats kept.
+
+      trailers("Integrate\\n\\nGitStore-Epoch: 3\\n")  #=> [{"GitStore-Epoch", "3"}]
+  """
+  @spec trailers(String.t()) :: [trailer()]
+  def trailers(message) when is_binary(message) do
+    case message |> String.trim() |> String.split(~r/\n[ \t]*\n/) do
+      [_subject] ->
+        []
+
+      paragraphs ->
+        lines = paragraphs |> List.last() |> String.split("\n")
+        matches = Enum.map(lines, &Regex.run(@trailer, &1, capture: :all_but_first))
+
+        if Enum.all?(matches),
+          do: Enum.map(matches, fn [key, value] -> {key, String.trim_trailing(value)} end),
+          else: []
+    end
+  end
+
+  @doc """
+  `message` with `trailers` added: after its trailers if it has some, else
+  in a paragraph of their own. No trailers leaves it as it is.
+
+      with_trailers("Integrate\\n", [{"GitStore-Epoch", "3"}])
+      #=> "Integrate\\n\\nGitStore-Epoch: 3\\n"
+  """
+  @spec with_trailers(String.t(), [trailer()]) :: String.t()
+  def with_trailers(message, []) when is_binary(message), do: message
+
+  def with_trailers(message, trailers) when is_binary(message) do
+    lines = Enum.map_join(trailers, fn {key, value} -> "#{key}: #{value}\n" end)
+    separator = if trailers(message) == [], do: "\n\n", else: "\n"
+    String.trim_trailing(message) <> separator <> lines
+  end
+
+  @doc """
+  Writes to the file `path` a pack of the objects from `have` up to `want`:
+  what a receiver whose branch is at `have` lacks to have `want`. `have` is
+  a commit id, a list of them, or `nil` for everything up to `want`; a
+  `have` this repository does not know is ignored. `want` is a commit id or
+  a ref. Returns the number of objects packed.
+  """
+  @spec pack(t(), {sha() | [sha()] | nil, String.t()}, Path.t()) ::
+          {:ok, %{objects: non_neg_integer()}} | {:error, error()}
+  def pack(%__MODULE__{} = git_repo, {have, want}, path) do
+    with_repo(git_repo, fn repo ->
+      with {:ok, want} <- commit_of(repo, want) do
+        git(repo, :pack_build, [[want], List.wrap(have), path])
+      end
+    end)
+  end
+
+  @doc """
+  Indexes the pack file at `path` (from `pack/3`) into this repository, then
+  points `ref`, a full name, at the commit `sha` it was sent for, replacing
+  what `ref` pointed at: `refs/remotes/peer/<writer>/main`. Neither the
+  current branch nor the working tree changes. A corrupt pack is an error
+  and leaves nothing behind; the file at `path` is left as it is.
+  """
+  @spec unpack(t(), Path.t(), {String.t(), sha()}) ::
+          {:ok, %{objects: non_neg_integer()}} | {:error, error()}
+  def unpack(%__MODULE__{} = git_repo, path, {ref, sha}) when is_binary(ref) do
+    with_repo(git_repo, fn repo ->
+      with {:ok, %{objects: objects}} <- git(repo, :pack_index, [path]),
+           :ok <- git_ok(repo, :ref_set, [ref, sha, true]) do
+        {:ok, %{objects: objects}}
+      end
+    end)
+  end
+
+  defp with_repo(%__MODULE__{path: nil}, _fun), do: {:error, :not_checked_out}
+
+  defp with_repo(%__MODULE__{path: path}, fun) do
+    with {:ok, repo} <- Egit.open(path), do: fun.(repo)
   end
 
   @doc """
