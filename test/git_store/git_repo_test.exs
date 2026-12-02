@@ -354,6 +354,57 @@ defmodule GitStore.GitRepoTest do
     end
   end
 
+  describe "config, empty commits and log" do
+    setup %{tmp_dir: dir, origin: origin} do
+      %{git_repo: clone!(dir, origin, "holder")}
+    end
+
+    test "a config key is read, written and deleted", %{git_repo: git_repo} do
+      key = "gitstore.consensus.holder"
+      assert {:ok, nil} = GitRepo.get_config(git_repo, key)
+      assert :ok = GitRepo.delete_config(git_repo, key)
+      assert :ok = GitRepo.put_config(git_repo, key, "device-a")
+      assert {:ok, "device-a"} = GitRepo.get_config(git_repo, key)
+      assert git!(git_repo.path, ["config", "--get", key]) == "device-a\n"
+      assert :ok = GitRepo.delete_config(git_repo, key)
+      assert {:ok, nil} = GitRepo.get_config(git_repo, key)
+      assert {:error, :not_checked_out} = GitRepo.get_config(%GitRepo{}, key)
+    end
+
+    test "commit_empty/3 commits a message alone", %{git_repo: %{path: path} = git_repo} do
+      parent = sha!(path)
+      assert {:ok, sha} = GitRepo.commit_empty(git_repo, "consensus: token to b\n")
+      assert sha == sha!(path)
+      assert sha!(path, "HEAD~1") == parent
+      assert sha!(path, "HEAD^{tree}") == sha!(path, "HEAD~1^{tree}")
+      assert format!(path, "%an <%ae>") == "Holder <holder@example.invalid>"
+
+      assert {:ok, _sha} = GitRepo.commit_empty(git_repo, "again", author: {"A", "a@x.invalid"})
+      assert format!(path, "%an <%ae> %cn") == "A <a@x.invalid> A"
+      assert clean?(path)
+    end
+
+    test "log/2 streams commits and messages, newest first", %{git_repo: %{path: path} = git_repo} do
+      {:ok, second} = GitRepo.commit_empty(git_repo, "second\n")
+      first = sha!(path, "HEAD~1")
+
+      assert {:ok, log} = GitRepo.log(git_repo, "HEAD")
+      assert [{^second, "second\n"}, {^first, "meta\n"}] = Enum.to_list(log)
+      assert {:ok, log} = GitRepo.log(git_repo, first)
+      assert [{^first, _}] = Enum.to_list(log)
+      assert {:error, {:not_found, "nope"}} = GitRepo.log(git_repo, "nope")
+    end
+
+    test "log/2 of an unborn branch is empty", %{tmp_dir: dir} do
+      path = Path.join(dir, "empty")
+      git!(dir, ["init", "-q", "-b", "main", path])
+
+      assert {:ok, []} = GitRepo.log(%GitRepo{path: path}, "HEAD")
+      assert {:ok, []} = GitRepo.log(%GitRepo{path: path}, "main")
+      assert {:error, {:not_found, "other"}} = GitRepo.log(%GitRepo{path: path}, "other")
+    end
+  end
+
   describe "branches, cherry-picks and packs" do
     # Two writers' clones of origin, each with its own signature.
     setup %{tmp_dir: dir, origin: origin} do

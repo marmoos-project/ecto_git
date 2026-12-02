@@ -20,6 +20,17 @@ defmodule GitStore.Adapter do
   transaction commits with the transaction's author. Without one, the git
   config's is used.
 
+  ## Consensus
+
+  With `consensus: [writer: id]` in the repo config, the writer `id`
+  (`GitStore.Consensus.Token`) holds the token of each repository it
+  creates, at epoch 1, from its first commit: that commit carries
+  `GitStore.Consensus.History.creation_trailers/1`, and the token is
+  recorded in the repository's `.git/config`
+  (`GitStore.Consensus.Record`). A repository that already has a commit,
+  cloned or written before, is left as it is. Without `:consensus`,
+  nothing changes.
+
   A document is at the path its codec gives from its source, the struct's
   `__meta__.source`, and its primary key (see `GitStore.Schema`).
 
@@ -60,6 +71,10 @@ defmodule GitStore.Adapter do
   @behaviour Ecto.Adapter.Storage
   @behaviour Ecto.Adapter.Transaction
 
+  alias GitStore.Consensus.History
+  alias GitStore.Consensus.Record
+  alias GitStore.Consensus.Token
+  alias GitStore.GitRepo
   alias GitStore.LFS
   alias GitStore.Schema
   alias GitStore.Schema.Document
@@ -71,7 +86,8 @@ defmodule GitStore.Adapter do
           path: Path.t(),
           root: Path.t(),
           flat: boolean(),
-          author: author() | nil
+          author: author() | nil,
+          consensus: %{writer: Token.writer()} | nil
         }
   @type storage_opt :: {:path, Path.t()} | {:flat, boolean()}
 
@@ -146,7 +162,15 @@ defmodule GitStore.Adapter do
       start: {GitStore.Adapter.Keeper, :start_link, [path, flat]}
     }
 
-    {:ok, spec, %{path: path, root: path, flat: flat, author: author!(config)}}
+    meta = %{
+      path: path,
+      root: path,
+      flat: flat,
+      author: author!(config),
+      consensus: consensus!(config)
+    }
+
+    {:ok, spec, meta}
   end
 
   @doc """
@@ -862,6 +886,24 @@ defmodule GitStore.Adapter do
     end
   end
 
+  defp consensus!(config) do
+    case Keyword.get(config, :consensus) do
+      nil ->
+        nil
+
+      opts when is_list(opts) ->
+        writer = Keyword.validate!(opts, [:writer])[:writer]
+
+        unless Token.writer?(writer),
+          do: raise(ArgumentError, ":consensus needs a :writer id, got: #{inspect(writer)}")
+
+        %{writer: writer}
+
+      other ->
+        raise ArgumentError, ":consensus must be a keyword list, got: #{inspect(other)}"
+    end
+  end
+
   defp author!(opts) do
     case Keyword.get(opts, :author) do
       nil ->
@@ -950,7 +992,43 @@ defmodule GitStore.Adapter do
     if MapSet.size(touched) > 0 do
       message = opts[:message] || messages |> Enum.reverse() |> Enum.uniq() |> Enum.join("\n")
       sign!(meta, author!(opts) || meta.author)
-      git!(meta, :commit, [message])
+
+      case creator(meta) do
+        nil -> git!(meta, :commit, [message])
+        writer -> create!(meta, writer, message)
+      end
+    end
+  end
+
+  # The writer creating the repository, with a consensus: the first commit is
+  # its own.
+  defp creator(%{consensus: %{writer: writer}} = meta) do
+    {:ok, repo} = Egit.open(meta.path)
+
+    case Egit.run(repo, :rev_parse, ["HEAD"]) do
+      {:ok, {:ok, _sha}} -> nil
+      _unborn -> writer
+    end
+  end
+
+  defp creator(_meta), do: nil
+
+  # The first commit carries the creation trailers, and the creator records
+  # the token: it holds epoch 1 from that commit.
+  defp create!(meta, writer, message) do
+    message = GitRepo.with_trailers(message, History.creation_trailers(writer))
+
+    with {:ok, sha} when is_binary(sha) <- git!(meta, :commit, [message]) do
+      git_repo = %GitRepo{path: meta.path}
+      token = %Token{repo: Path.basename(meta.path), holder: writer, epoch: 1, fence: sha}
+
+      with {:ok, record} <- Record.read(git_repo),
+           :ok <- Record.write(git_repo, %{record | token: token}) do
+        {:ok, sha}
+      else
+        {:error, reason} ->
+          raise "cannot record the token of #{meta.path}: #{inspect(reason)}"
+      end
     end
   end
 

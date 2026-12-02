@@ -101,6 +101,14 @@ defmodule GitStore.GitRepo do
   `unpack/3` indexes such a pack into the receiver and sets a ref to the
   commit sent, as a fetch would (e.g. `refs/remotes/peer/<writer>/main`).
   The pack file itself is the caller's to send and delete.
+
+  ## Config, empty commits and history
+
+  `get_config/2`, `put_config/3` and `delete_config/2` read and write any
+  key of the repository's `.git/config` (`"gitstore.consensus.holder"` is
+  the `holder` of `[gitstore "consensus"]`). `commit_empty/3` commits a
+  message alone on the current branch, and `log/2` walks a branch's commits
+  with their messages, newest first.
   """
   import GitStore.Utils
 
@@ -695,6 +703,114 @@ defmodule GitStore.GitRepo do
         {:ok, %{objects: objects}}
       end
     end)
+  end
+
+  @doc """
+  The value of `key` in the repository's config, `{:ok, nil}` when it is not
+  set. The repository's own `.git/config` comes first, then the user's and
+  the system's.
+  """
+  @spec get_config(t(), String.t()) :: {:ok, String.t() | nil} | {:error, error()}
+  def get_config(%__MODULE__{} = git_repo, key) when is_binary(key) do
+    with_repo(git_repo, fn repo ->
+      case git(repo, :config_get, [key]) do
+        {:ok, value} -> {:ok, value}
+        {:error, {:git, :not_found}} -> {:ok, nil}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  @doc "Sets `key` to `value`, not empty, in the repository's `.git/config`."
+  @spec put_config(t(), String.t(), String.t()) :: :ok | {:error, error()}
+  def put_config(%__MODULE__{} = git_repo, key, value)
+      when is_binary(key) and is_binary(value) and value != "" do
+    with_repo(git_repo, &git_ok(&1, :config_set, [key, value]))
+  end
+
+  @doc "Removes `key` from the repository's `.git/config`: `:ok` if it was not set."
+  @spec delete_config(t(), String.t()) :: :ok | {:error, error()}
+  def delete_config(%__MODULE__{} = git_repo, key) when is_binary(key) do
+    with_repo(git_repo, fn repo ->
+      case git(repo, :config_delete, [key]) do
+        {:ok, _} -> :ok
+        {:error, {:git, :not_found}} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
+  @doc """
+  Commits `message` on the current branch with nothing else: the tree of
+  its last commit, as `git commit --allow-empty`. Returns the new commit.
+
+  Whatever is staged goes into the commit too: do not call it while an
+  `GitStore.Adapter` transaction writes this repository. Options:
+
+    * `:author` - `{name, email}`, author and committer; the repository's
+      signature (`user.name`, `user.email`) by default
+  """
+  @spec commit_empty(t(), String.t(), [{:author, {String.t(), String.t()}}]) ::
+          {:ok, sha()} | {:error, error()}
+  def commit_empty(%__MODULE__{} = git_repo, message, opts \\ []) when is_binary(message) do
+    signature =
+      case Keyword.validate!(opts, author: nil)[:author] do
+        nil ->
+          []
+
+        {name, email} = author when is_binary(name) and is_binary(email) ->
+          [author: author, committer: author]
+      end
+
+    with_repo(git_repo, &git(&1, :commit, [message, [{:allow_empty, true} | signature]]))
+  end
+
+  @doc """
+  The commits of `rev` (a commit id or a ref), newest first, each as `{sha,
+  message}`: a lazy stream, which reads a message only when it is reached.
+  `{:ok, []}` for an unborn branch.
+
+  The stream reads the repository when it is run: run it before the
+  history moves.
+  """
+  @spec log(t(), String.t()) :: {:ok, Enumerable.t({sha(), String.t()})} | {:error, error()}
+  def log(%__MODULE__{} = git_repo, rev) when is_binary(rev) do
+    with_repo(git_repo, fn repo ->
+      with {:ok, tip} <- commit_of(repo, rev),
+           {:ok, commits} <- history(repo, tip) do
+        {:ok, Stream.map(commits, &{&1, message!(repo, &1)})}
+      else
+        {:error, {:not_found, ^rev}} = error ->
+          if unborn?(git_repo.path, repo, rev), do: {:ok, []}, else: error
+
+        error ->
+          error
+      end
+    end)
+  end
+
+  defp history(repo, tip) do
+    case Egit.run(repo, :rev_list, [[tip], [:topo_order]]) do
+      {:ok, commits} when is_list(commits) -> {:ok, commits}
+      other -> error(other)
+    end
+  end
+
+  defp message!(repo, sha) do
+    {:ok, %{message: message}} = Egit.run(repo, :commit_lookup, [sha, [:message]])
+    message
+  end
+
+  # HEAD, or the branch it names, before its first commit.
+  defp unborn?(path, repo, rev) do
+    case current_branch(path) do
+      {:ok, branch} ->
+        rev in ["HEAD", branch, "refs/heads/" <> branch] and
+          match?({:error, _}, git(repo, :rev_parse, ["HEAD"]))
+
+      {:error, _reason} ->
+        false
+    end
   end
 
   defp with_repo(%__MODULE__{path: nil}, _fun), do: {:error, :not_checked_out}
