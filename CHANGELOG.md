@@ -5,6 +5,52 @@ function or behaviour a consumer relies on is removed or changed, the patch
 version for additions, fixes and dependency bumps. How to release:
 [docs/releases.md](docs/releases.md).
 
+## 0.2.0
+
+**The consensus**, opt-in: at most one writer of a repository writes its
+`main` at a time, the one holding its token; the others write their own
+branch, integrated by the holder. Without a `GitStore.Consensus` service and
+`consensus:` in the repo config, nothing changes. Design:
+[docs/consensus.md](docs/consensus.md).
+
+- **Collision sensibility** of schemas and places: `collision:` and
+  `rekey:` options on `use GitStore.Schema`, `collection/3`, the new
+  `document/3` and `repo/3`, inferred when absent;
+  `GitStore.Schema.collision/1`, `rekey?/1`;
+  `GitStore.Consensus.Sensibility` resolves them for a path.
+- **The token**: `GitStore.Consensus.Token`, its record in `.git/config`
+  (`GitStore.Consensus.Record`), and its moves written in `main`'s history
+  as commits with trailers (`GitStore.Consensus.History`, `holder/2`,
+  `adopt/3`).
+- **The service**, `GitStore.Consensus`: `intent/3`, `write/4`, claims
+  and the four-message handover (`answer/3`, a release policy), `adopt/2`,
+  `status/2`, integration of writer branches (`integrate/3`, `resolve/5`,
+  rekeying colliding `:free` documents), writers following `main`,
+  takeover of a lost holder (`take_over/2`) and the stale holder it
+  leaves, `announce/2`, events (`subscribe/2`).
+- **Transports**: the `GitStore.Consensus.Transport` behaviour,
+  `GitStore.Consensus.Message` (JSON-able, packs beside), and
+  `GitStore.Consensus.Transport.Local` for tests.
+- **The adapter**, with `consensus: MyApp.Consensus`: what a transaction
+  wrote is checked against the branch checked out before anything is
+  committed (`{:error, {:consensus, sensibility, paths}}`, or
+  `GitStore.Consensus.Refused` outside a transaction); every commit carries
+  its trailers; a repository it creates starts on the service's `main`,
+  held by its creator.
+- **`GitStore.GitRepo`**: writer branches (`create_branch/3`,
+  `checkout_branch/2`, `push_branch/4` with `force:`, `fetch_ref/4`,
+  `reset_branch/3`, `resolve/2`, `add_worktree/3`), cherry-picks keeping
+  their author (`cherry_pick/3`, `rebuild/4`), trailers (`trailers/1`,
+  `with_trailers/2`), packs (`pack/3`, `unpack/3`), config
+  (`get_config/2`, `put_config/3`, `delete_config/2`), commits
+  (`commit_empty/3`, `commit_files/4`, `commit_info/2`, `commits/3`,
+  `changes/3`, `read_file/3`, `log/2`). `current_branch/1` reads a linked
+  worktree's.
+- egit is pinned to commit `6dc4b67` of its `mob` branch (pack builder
+  and indexer, refs set without a checkout, commits with an author, empty
+  commits, config deletion, linked worktrees, and the index read again
+  when another process changed it).
+
 ## 0.1.2
 
 - **Fix (speed)**: `GitStore.Codec.FrontMatter.protect_strings/1` checks the
