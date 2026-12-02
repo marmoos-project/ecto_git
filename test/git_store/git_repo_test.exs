@@ -320,7 +320,13 @@ defmodule GitStore.GitRepoTest do
       parent = self()
 
       assert {:error, :timeout} =
-               Worker.run(fn -> send(parent, {:task, self()}) && Process.sleep(:infinity) end, 50)
+               Worker.run(
+                 fn ->
+                   send(parent, {:task, self()})
+                   Process.sleep(:infinity)
+                 end,
+                 50
+               )
 
       assert_received {:task, pid}
       refute Process.alive?(pid)

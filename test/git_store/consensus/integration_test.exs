@@ -196,9 +196,12 @@ defmodule GitStore.Consensus.IntegrationTest do
              ~r/GitStore-Integrated: writer-b\/[0-9a-f]{40}\nGitStore-Epoch: 1\n/
 
     # b follows a's main; its branch is rebuilt on it, its commits dropped.
-    eventually(fn -> assert sha(b.path, "main") == sha(a.path, "main") end)
-    assert sha(b.path, "writer/writer-b") == sha(b.path, "main")
-    assert length(files(b.path, "HEAD", "logbook")) == 6
+    # main moves before the branch is rebuilt: wait for both.
+    eventually(fn ->
+      assert sha(b.path, "main") == sha(a.path, "main")
+      assert sha(b.path, "writer/writer-b") == sha(b.path, "main")
+      assert length(files(b.path, "HEAD", "logbook")) == 6
+    end)
 
     # Again: nothing left to integrate.
     assert {:ok, []} = Consensus.integrate(a.service, @prefix, b.writer)
@@ -323,8 +326,10 @@ defmodule GitStore.Consensus.IntegrationTest do
              "consensus: dropped writer-b/#{commit}\n"
 
     # b drops it as integrated when it follows.
-    eventually(fn -> assert sha(b.path, "main") == sha(a.path, "main") end)
-    assert sha(b.path, "writer/writer-b") == sha(b.path, "main")
+    eventually(fn ->
+      assert sha(b.path, "main") == sha(a.path, "main")
+      assert sha(b.path, "writer/writer-b") == sha(b.path, "main")
+    end)
   end
 
   test "a rekey: false collision resolved by a merge the consumer wrote", ctx do

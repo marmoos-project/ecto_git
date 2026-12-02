@@ -191,8 +191,11 @@ defmodule GitStore.MoveTest do
         GitStore.move(Repo, ctx.entry, {:collection, Ship, :others})
       end
 
+      # Not a valid target by its type: passed at runtime, past the type checker.
+      target = Enum.random([:archive])
+
       assert_raise ArgumentError, ~r/invalid move target/, fn ->
-        GitStore.move(Repo, ctx.entry, :archive)
+        GitStore.move(Repo, ctx.entry, target)
       end
     end
   end
