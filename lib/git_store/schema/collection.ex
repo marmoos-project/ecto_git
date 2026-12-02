@@ -25,6 +25,12 @@ defmodule GitStore.Schema.Collection do
       which `GitStore.Media.put/6` commits a media as an LFS pointer, its
       content kept in the repository's LFS cache (see `GitStore.Media`).
       Without it, every media is a plain file.
+    * `:collision` - the sensibility of the collection's documents, instead
+      of their schema's; for a media collection, instead of the default
+      (`:branch` in a repo, the document's in a document). See
+      [Collision sensibility](GitStore.Schema.html#module-collision-sensibility).
+    * `:rekey` - a document collection only: whether a colliding `:free`
+      document may be given another key, instead of its schema's
   """
   defmacro collection(name, schema, opts \\ []) do
     quote bind_quoted: [name: name, related: schema, opts: opts, collection: __MODULE__] do
@@ -57,10 +63,21 @@ defmodule GitStore.Schema.Collection do
       end
 
     Schema.__declare__!(module, :__git_collections__, "collection/2", name, schema)
+    {place, opts} = Keyword.split(opts, [:collision, :rekey])
     opts = Keyword.validate!(opts, [:dir, :lfs_threshold])
     declare_dir!(module, name, opts[:dir])
     declare_lfs_threshold!(module, name, schema, opts[:lfs_threshold])
+    declare_place!(module, name, schema, place)
     type
+  end
+
+  defp declare_place!(module, name, schema, place) do
+    allowed = if schema == GitStore.Media, do: [:collision], else: [:collision, :rekey]
+
+    case Schema.__place_opts__!("collection/3 #{inspect(name)}", place, allowed) do
+      [] -> :ok
+      place -> Module.put_attribute(module, :__git_places__, {name, Map.new(place)})
+    end
   end
 
   defp declare_lfs_threshold!(_module, _name, _schema, nil), do: :ok

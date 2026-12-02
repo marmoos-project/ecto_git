@@ -37,7 +37,20 @@ defmodule GitStore.Schema.Document do
 
   defmacro document(name, schema) do
     quote bind_quoted: [name: name, related: schema, repo: GitStore.Schema.Repo] do
-      repo.__document__!(__MODULE__, name, related)
+      repo.__document__!(__MODULE__, name, related, [])
+    end
+  end
+
+  @doc """
+  In a `repo/2` block, declares the singleton document `Schema` by `name`,
+  with options:
+
+    * `:collision` - its sensibility there, instead of its schema's: see
+      [Collision sensibility](GitStore.Schema.html#module-collision-sensibility)
+  """
+  defmacro document(name, schema, opts) do
+    quote bind_quoted: [name: name, related: schema, opts: opts, repo: GitStore.Schema.Repo] do
+      repo.__document__!(__MODULE__, name, related, opts)
     end
   end
 
@@ -83,6 +96,9 @@ defmodule GitStore.Schema.Document do
       def __git_schema__(:codec), do: @__git_codec__
       def __git_schema__(:version), do: @__git_version__
       def __git_schema__(:singleton), do: @__git_singleton__
+      def __git_schema__(:collision), do: @__git_collision__
+      def __git_schema__(:rekey), do: @__git_rekey__
+      def __git_schema__(:places), do: Map.new(@__git_places__)
     end
   end
 
