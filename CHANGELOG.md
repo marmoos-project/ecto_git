@@ -5,6 +5,19 @@ function or behaviour a consumer relies on is removed or changed, the patch
 version for additions, fixes and dependency bumps. How to release:
 [docs/releases.md](docs/releases.md).
 
+## 0.2.2
+
+- **The consensus on a git server** (`GitStore.Consensus`, `remote: nil`):
+  for a writer whose repositories are the git server's own, the ones
+  others push to (marmoos_backend). Nothing is pushed before an offer or an
+  announcement, the claimant fetching from that repository; the branches
+  and `main` others announce are read from its own refs, where their pushes
+  put them. Before, such a writer's every handover failed on the missing
+  remote and fell back to "token kept".
+- **Fix**: a writer following an announced `main` rebuilds its writer branch
+  only when that branch is not on `main` already, instead of on every
+  announcement of a `main` it has.
+
 ## 0.2.1
 
 Tests only, no library change: the library is the same as 0.2.0's, and

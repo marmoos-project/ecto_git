@@ -63,7 +63,7 @@ defmodule GitStore.Consensus.ServiceTest do
     root = Path.join(ctx.dir, Atom.to_string(key))
     path = Path.join(root, @prefix)
     File.mkdir_p!(root)
-    git!(root, ["clone", "-q", ctx.origin, path])
+    git!(root, ["clone", "-q", Keyword.get(opts, :clone_from, ctx.origin), path])
 
     start_supervised!(
       {repo, path: root, flat: true, author: {writer, "#{writer}@example.invalid"}}
@@ -94,11 +94,13 @@ defmodule GitStore.Consensus.ServiceTest do
         transports: [{Keyword.get(opts, :transport, LossyTransport), []}],
         release_policy: policy,
         idle_timeout: 60_000
-      ] ++ @timing ++ Keyword.delete(opts, :transport)
+      ] ++ @timing ++ Keyword.drop(opts, [:transport, :clone_from])
 
     start_supervised!({Consensus, config}, id: service)
     %{service: service, writer: writer, path: path, git_repo: %GitRepo{path: path}}
   end
+
+  defp worktree_of(ctx, dir), do: {:worktree, &Path.join([ctx.dir, dir, &1])}
 
   defp policy(ctx, writer, answer),
     do: Agent.update(ctx.policies, &Map.put(&1, writer.writer, answer))
@@ -397,6 +399,53 @@ defmodule GitStore.Consensus.ServiceTest do
 
       assert [{_, _, %Message.Offer{pack: nil}}] =
                for({_, _, %Message.Offer{}} = sent <- LossyTransport.sent(), do: sent)
+    end
+
+    test "a writer whose repository is the git server (remote: nil) pushes nothing", ctx do
+      server_opts = [
+        transport: RemoteTransport,
+        remote: nil,
+        writer_checkout: worktree_of(ctx, "a-writer")
+      ]
+
+      a = start!(ctx, :a, server_opts)
+      {:ok, _token} = Consensus.adopt(a.service, @prefix)
+      # Others push to it, as to a git server.
+      git!(a.path, ["config", "receive.denyCurrentBranch", "updateInstead"])
+      b = start!(ctx, :b, transport: RemoteTransport, clone_from: a.path)
+      policy(ctx, a, :accept)
+      origin_main = git!(ctx.origin, ["rev-parse", "main"])
+
+      assert {:ok, :main} = Consensus.intent(b.service, @prefix, :forbid)
+      %Token{fence: fence} = token(b)
+      # The fence is a's own; b fetched it from a; nothing went elsewhere.
+      assert sha!(a, "main") == fence and branch(a) == "main"
+      assert sha!(b, "refs/remotes/origin/main") == fence
+      assert git!(ctx.origin, ["rev-parse", "main"]) == origin_main
+
+      # b writes main and pushes it to a; a, without the token, follows it
+      # from its own refs, its writer branch (in its worktree) rebuilt on it.
+      :ok = Consensus.subscribe(a.service, @prefix)
+      File.write!(Path.join(b.path, "note.md"), "b\n")
+      git!(b.path, ["add", "note.md"])
+      git!(b.path, ["commit", "-q", "-m", "note"])
+      # Pushed with git, as to the real server (libgit2 does not push to a
+      # checked-out branch); announced as the relay would.
+      git!(b.path, ["push", "-q", "origin", "main"])
+      head = sha!(b, "main")
+
+      written = %Message.Written{
+        repo: @prefix,
+        ref: "refs/heads/main",
+        sha: head,
+        writer: "device-b"
+      }
+
+      :ok = Consensus.deliver(a.service, "device-b", written)
+
+      assert_receive {Consensus, @prefix, {:written, "refs/heads/main", ^head, "device-b"}}
+      assert sha!(a, "main") == head
+      eventually(fn -> assert sha!(a, "writer/device-a") == head end)
     end
 
     test "a worktree writer keeps main checked out", ctx do

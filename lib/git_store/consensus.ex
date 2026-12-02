@@ -53,7 +53,9 @@ defmodule GitStore.Consensus do
       as soon as it is announced, or only on `integrate/3`
     * `:main` - the branch the token guards, `"main"`
     * `:remote` - the git remote commits go through for a `:git_remote`
-      transport, `"origin"`
+      transport, `"origin"`; `nil` for a writer whose repositories are the
+      git server's own (others push to them): nothing is pushed, and the
+      branches others announce are read from its own refs
     * `:git_opts` - the network options of `GitStore.GitRepo` (`:timeout`,
       `:credentials`, `:headers`, `:lfs_transfer`), or a function of the
       prefix returning them; `[]`
@@ -249,7 +251,7 @@ defmodule GitStore.Consensus do
       {:integrate, &(&1 in [:auto, :manual] or is_function(&1, 1)),
        ":auto, :manual or a function of the prefix"},
       {:main, name, "a branch name"},
-      {:remote, name, "a remote name"},
+      {:remote, &(is_nil(&1) or name.(&1)), "a remote name, or nil"},
       {:git_opts, &(is_list(&1) or is_function(&1, 1)),
        "a keyword list or a function of the prefix"},
       {:layouts, &is_list/1, "a list of repo layouts"},

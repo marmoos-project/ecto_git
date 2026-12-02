@@ -530,7 +530,9 @@ Other options, with their defaults: `claim_wait: 3_000`, `claim_ttl:
 5_000`, `answer_timeout: 600_000`, `offer_timeout: 60_000`,
 `takeover_after: 86_400_000`, `writer_checkout: :switch`, `main: "main"`
 (a repository libgit2 creates without `init.defaultBranch` has `master`),
-`remote: "origin"`, `git_opts: []` (`GitStore.GitRepo`'s network options,
+`remote: "origin"` (`nil` for a writer whose repositories are the git
+server's own: nothing pushed, others' branches read from its own refs),
+`git_opts: []` (`GitStore.GitRepo`'s network options,
 or a function of the prefix), `idle_timeout: 60_000`, `clock:
 &DateTime.utc_now/0` (for tests). See the moduledoc of
 `GitStore.Consensus`.

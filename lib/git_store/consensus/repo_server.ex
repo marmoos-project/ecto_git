@@ -408,9 +408,7 @@ defmodule GitStore.Consensus.RepoServer do
     synced =
       case pack do
         nil ->
-          with {:ok, _sha} <-
-                 GitRepo.fetch_ref(state.git_repo, state.config.remote, main, git_opts(state)),
-               do: GitRepo.resolve(state.git_repo, fence)
+          with {:ok, _ref} <- fetched(state, main), do: GitRepo.resolve(state.git_repo, fence)
 
         pack ->
           file =
@@ -446,7 +444,7 @@ defmodule GitStore.Consensus.RepoServer do
   defp fence_of(state, giver, epoch) do
     me = writer(state)
 
-    [peer_ref(state, giver), "refs/remotes/#{state.config.remote}/#{state.config.main}"]
+    [peer_ref(state, giver), remote_ref(state, state.config.main)]
     |> Enum.find_value(fn ref ->
       case History.holder(state.git_repo, ref) do
         {:ok, %Token{holder: ^me, epoch: ^epoch, fence: fence}} -> fence
@@ -620,6 +618,9 @@ defmodule GitStore.Consensus.RepoServer do
         tap(state, &send_to(&1, claimant, %Message.Refused{repo: &1.prefix}))
     end
   end
+
+  # This repository is the git server: the claimant fetches from it.
+  defp commits(%{config: %{remote: nil}}, :git_remote, _have, _fence), do: {:ok, nil}
 
   defp commits(state, :git_remote, _have, _fence) do
     with :ok <-
@@ -851,11 +852,29 @@ defmodule GitStore.Consensus.RepoServer do
         {:ok, "refs/heads/" <> branch}
 
       true ->
-        with {:ok, _sha} <-
-               GitRepo.fetch_ref(state.git_repo, state.config.remote, branch, git_opts(state)),
-             do: {:ok, "refs/remotes/#{state.config.remote}/#{branch}"}
+        fetched(state, branch)
     end
   end
+
+  # Where `branch` of the remote is here, once fetched: with no remote, this
+  # repository is the git server, and others push their branches to it.
+  defp fetched(%{config: %{remote: nil}} = state, branch) do
+    ref = remote_ref(state, branch)
+
+    case GitRepo.resolve(state.git_repo, ref) do
+      {:ok, _sha} -> {:ok, ref}
+      error -> error
+    end
+  end
+
+  defp fetched(state, branch) do
+    with {:ok, _sha} <-
+           GitRepo.fetch_ref(state.git_repo, state.config.remote, branch, git_opts(state)),
+         do: {:ok, remote_ref(state, branch)}
+  end
+
+  defp remote_ref(%{config: %{remote: nil}}, branch), do: "refs/heads/" <> branch
+  defp remote_ref(state, branch), do: "refs/remotes/#{state.config.remote}/#{branch}"
 
   # The consumer merged by hand, or dropped the commit: a commit on main
   # says so, and integration goes on.
@@ -920,8 +939,8 @@ defmodule GitStore.Consensus.RepoServer do
   # The commits of a written branch, here: by its pack, kept as
   # refs/remotes/peer/<from>/<branch>, or fetched from the remote.
   defp received(state, _from, branch, %Message.Written{pack: nil}) do
-    case GitRepo.fetch_ref(state.git_repo, state.config.remote, branch, git_opts(state)) do
-      {:ok, _sha} -> {:ok, "refs/remotes/#{state.config.remote}/#{branch}"}
+    case fetched(state, branch) do
+      {:ok, ref} -> {:ok, ref}
       _error -> :error
     end
   end
@@ -948,8 +967,8 @@ defmodule GitStore.Consensus.RepoServer do
     me = writer(state)
 
     with {:ok, ref} <- received(state, from, state.config.main, written),
-         false <- same?(state, ref, state.config.main),
-         {:ok, []} <- GitRepo.commits(state.git_repo, ref, state.config.main) do
+         {:ok, []} <- GitRepo.commits(state.git_repo, ref, state.config.main),
+         true <- not same?(state, ref, state.config.main) or not on_main?(state) do
       before = branch_tip(state)
 
       result =
@@ -973,9 +992,18 @@ defmodule GitStore.Consensus.RepoServer do
     end
   end
 
-  # Nothing to follow when main is there already.
+  # Nothing to follow when main is there already, and the writer branch on
+  # it (or none).
   defp same?(state, a, b),
     do: GitRepo.resolve(state.git_repo, a) == GitRepo.resolve(state.git_repo, b)
+
+  defp on_main?(state) do
+    case GitRepo.commits(state.git_repo, "refs/heads/" <> branch(state), state.config.main) do
+      {:ok, []} -> true
+      {:ok, _main_ahead} -> false
+      {:error, _no_branch} -> true
+    end
+  end
 
   defp rebuild(state) do
     branch = branch(state)
@@ -1085,6 +1113,10 @@ defmodule GitStore.Consensus.RepoServer do
 
     if :refused in results, do: :refused, else: :ok
   end
+
+  # The git server itself: nothing to push.
+  defp push_announce(%{config: %{remote: nil}} = state, module, opts, _branch, written, _push),
+    do: module.broadcast(opts, state.prefix, written)
 
   defp push_announce(state, module, opts, branch, written, push_opts) do
     if Map.has_key?(state.git_repo.remotes, state.config.remote) do
@@ -1255,6 +1287,8 @@ defmodule GitStore.Consensus.RepoServer do
   end
 
   # main refused at the remote: fetched, a stale holder maybe.
+  defp remote_stale(%{config: %{remote: nil}} = state), do: state
+
   defp remote_stale(state) do
     with {:ok, _sha} <-
            GitRepo.fetch_ref(
