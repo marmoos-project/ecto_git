@@ -4,7 +4,7 @@ defmodule GitStore.MixProject do
   def project do
     [
       app: :git_store,
-      version: "0.1.2",
+      version: "0.1.4",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
@@ -30,7 +30,7 @@ defmodule GitStore.MixProject do
       # Pinned to a commit of egit's `mob` branch, so that a tag of git_store
       # fixes the libgit2 it was tested with (docs/releases.md). Consumers
       # override egit with the same commit.
-      {:egit, github: "marmoos-project/egit", ref: "6dc4b67"},
+      {:egit, github: "marmoos-project/egit", ref: "79f67d8"},
       {:yaml_elixir, "~> 2.12"},
       {:ymlr, "~> 5.1"},
       {:mime, "~> 2.0"},

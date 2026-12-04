@@ -49,6 +49,12 @@ defmodule GitStore.GitRepo do
       too.
     * `:lfs_transfer` - how `push/3` uploads LFS objects, a
       `GitStore.LFS.Transfer` (see there)
+    * `:progress` - `{pid, ref}`, handed to egit as is: `pid` receives
+      egit's progress messages while git transfers, tagged with `ref` (their
+      shape: `Egit`'s "Network operations"). `checkout/4` reports its clone,
+      `pull/3` its fetch only (the fast-forward is local), `push/3` its git
+      push, not the LFS upload before it. A clone skipped because the
+      repository is already there sends nothing.
 
   egit's `:deferred` (the host was unreachable while the app was in the
   background) is `{:error, :deferred}`: egit runs the operation again when
@@ -87,6 +93,7 @@ defmodule GitStore.GitRepo do
           | {:credentials, map()}
           | {:headers, [String.t()]}
           | {:lfs_transfer, GitStore.LFS.Transfer.t() | nil}
+          | {:progress, {pid(), term()} | nil}
 
   @type error ::
           :timeout
@@ -421,11 +428,17 @@ defmodule GitStore.GitRepo do
 
   defp opts!(opts) do
     opts =
-      Keyword.validate!(opts, timeout: @timeout, credentials: nil, headers: [], lfs_transfer: nil)
+      Keyword.validate!(opts,
+        timeout: @timeout,
+        credentials: nil,
+        headers: [],
+        lfs_transfer: nil,
+        progress: nil
+      )
 
     egit_opts =
       opts
-      |> Keyword.take([:credentials, :headers])
+      |> Keyword.take([:credentials, :headers, :progress])
       |> Enum.reject(fn {_key, value} -> value in [nil, []] end)
       |> Map.new()
 

@@ -5,6 +5,17 @@ function or behaviour a consumer relies on is removed or changed, the patch
 version for additions, fixes and dependency bumps. How to release:
 [docs/releases.md](docs/releases.md).
 
+## 0.1.4
+
+- `:progress` on `GitStore.GitRepo.checkout/4`, `pull/3` and `push/3`:
+  `{pid, ref}`, passed to egit, which sends `pid` the progress of the clone,
+  fetch or push while it runs. Without it nothing is sent.
+- egit bumped to `79f67d8` (egit 10.40: transfer progress).
+
+## 0.1.3
+
+- egit bumped to `6dc4b67`. (`mix.exs` still said `0.1.2` at this tag.)
+
 ## 0.1.2
 
 - **Fix (speed)**: `GitStore.Codec.FrontMatter.protect_strings/1` checks the

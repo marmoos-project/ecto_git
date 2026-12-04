@@ -246,6 +246,40 @@ defmodule GitStore.GitRepoTest do
     end
   end
 
+  describe ":progress" do
+    # egit's messages come from its repository process, not through the
+    # worker's result: wait for them rather than read the mailbox at once.
+    test "checkout/4, pull/3 and push/3 hand it to egit", %{seed: seed, uri: uri} do
+      ref = make_ref()
+      opts = [progress: {self(), ref}]
+
+      {:ok, git_repo} = uri |> GitRepo.init() |> GitRepo.checkout(Repo, Voyage, opts)
+      assert_receive {:egit_progress, ^ref, :fetch, %{total: total}} when total > 0
+
+      commit!(seed, "b.md", "b", "b")
+      git!(seed, ["push", "-q", "origin", "HEAD:main"])
+      assert :ok = GitRepo.pull(git_repo, nil, opts)
+      assert_receive {:egit_progress, ^ref, :fetch, %{total: total}} when total > 0
+
+      commit!(git_repo.path, "c.md", "c", "c")
+      assert :ok = GitRepo.push(git_repo, nil, opts)
+      assert_receive {:egit_progress, ^ref, :push, %{total: total}} when total > 0
+    end
+
+    test "without it, no message", %{seed: seed, uri: uri} do
+      git_repo = checkout!(uri)
+
+      commit!(seed, "b.md", "b", "b")
+      git!(seed, ["push", "-q", "origin", "HEAD:main"])
+      assert :ok = GitRepo.pull(git_repo)
+
+      commit!(git_repo.path, "c.md", "c", "c")
+      assert :ok = GitRepo.push(git_repo)
+
+      refute_receive {:egit_progress, _, _, _}, 200
+    end
+  end
+
   describe "over HTTP" do
     # The origin, served by git http-backend; its update hook refuses a
     # commit on main whose subject says "forbidden".
