@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "additionalDirectories": ["../marmoos_doc"]
+  }
+}
