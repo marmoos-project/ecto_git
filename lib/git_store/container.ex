@@ -1,13 +1,12 @@
 defprotocol GitStore.Container do
-  @moduledoc """
-  What holds collections and documents: a repo module, a document schema
-  module, or a document struct. See `GitStore.Schema`.
-
-  Modules are dispatched on `Atom`, structs on `Any`: a document schema
-  defined after protocol consolidation, as in a test, is still a container.
-  Any other module or struct is not one, and is not checked for: it raises
-  `UndefinedFunctionError`.
-  """
+  @moduledoc false
+  # What holds collections and documents: a repo module, a document schema
+  # module, or a document struct. See `GitStore.Schema`.
+  #
+  # Modules are dispatched on `Atom`, structs on `Any`: a document schema
+  # defined after protocol consolidation, as in a test, is still a container.
+  # Any other module or struct is not one, and is not checked for: it raises
+  # `UndefinedFunctionError`.
   @fallback_to_any true
 
   @doc "The collections declared in `container`, by name: their schema."

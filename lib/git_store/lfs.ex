@@ -99,11 +99,10 @@ defmodule GitStore.LFS do
 
   ## Upload before a push
 
-  @doc """
-  The objects that the commits of `branch` not on `remote` yet add or
-  change, by their pointers: those a push of `branch` makes the remote
-  refer to. `repo` is the repository's `Egit` process.
-  """
+  # The objects that the commits of `branch` not on `remote` yet add or
+  # change, by their pointers: those a push of `branch` makes the remote
+  # refer to. `repo` is the repository's `Egit` process.
+  @doc false
   @spec unpushed(Egit.repo(), String.t(), String.t()) :: {:ok, [Pointer.t()]} | {:error, term()}
   def unpushed(repo, branch, remote) do
     local = "refs/heads/" <> branch
@@ -146,13 +145,12 @@ defmodule GitStore.LFS do
     end
   end
 
-  @doc """
-  Uploads what a push of `branch` to `remote` (whose URL is `url`) will
-  refer to and the server lacks: the batch API says which, each goes to the
-  `href` it gives. Their pending marks are cleared. An object the server
-  lacks and the cache does not have, or a failed upload, is an error: the
-  push must not happen.
-  """
+  # Uploads what a push of `branch` to `remote` (whose URL is `url`) will
+  # refer to and the server lacks: the batch API says which, each goes to the
+  # `href` it gives. Their pending marks are cleared. An object the server
+  # lacks and the cache does not have, or a failed upload, is an error: the
+  # push must not happen. For `GitStore.GitRepo.push/3`.
+  @doc false
   @spec upload(Egit.repo(), Path.t(), String.t(), String.t(), String.t(), [opt()]) ::
           :ok | {:error, term()}
   def upload(repo, root, url, branch, remote, opts) do

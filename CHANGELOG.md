@@ -5,9 +5,18 @@ All notable changes to this project are listed here, in the format of
 
 Versions follow [SemVer](https://semver.org), in its 0.x form: the minor
 version moves when something you rely on changes or goes, the patch version
-for additions and fixes. See [RELEASING.md](RELEASING.md).
+for additions and fixes. See
+[RELEASING.md](https://github.com/marmoos-project/ecto_git/blob/master/RELEASING.md).
 
 ## [Unreleased]
+
+### Added
+
+- Elixir 1.19 is supported.
+- HexDocs, with an example at the top of the main modules.
+- `mix format` keeps `document`, `repo`, `collection` and `body` without
+  parentheses in a project that has `import_deps: [:git_store]` in its
+  `.formatter.exs`.
 
 ## [0.1.5] - 2026-12-15
 

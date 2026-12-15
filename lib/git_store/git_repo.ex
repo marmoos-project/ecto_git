@@ -1,8 +1,10 @@
 defmodule GitStore.GitRepo do
   @moduledoc """
-  The state of a git repository a document references (see
-  `GitStore.Reference`): its remotes, the remote each branch tracks, and its
-  working tree, once checked out.
+  Checks out, pushes and pulls the git repositories that hold documents.
+
+  The struct is the state of one of them, often known by a document that
+  references it (see `GitStore.Reference`): its remotes, the remote each
+  branch tracks, and its working tree, once checked out.
 
       {:ok, crew} = GitStore.read(Repo, Crew, "crew/pat.md")
       git_repo = GitStore.GitRepo.init(crew.ship)
@@ -36,25 +38,26 @@ defmodule GitStore.GitRepo do
 
   ## Synchronous
 
-  Every function returns once git is done. The git operations run in tasks
-  of `GitStore.GitRepo.Worker`, so egit's messages never reach the caller.
+  Every function returns once git is done. The git operations run in tasks of
+  their own, so egit's messages never reach the caller.
   Options of the network operations (`checkout/4`, `push/3`, `pull/3`):
 
     * `:timeout` - in ms, defaults to `60_000`: the operation is stopped, and
       the result is `{:error, :timeout}`
-    * `:credentials` - egit's, see `Egit`
+    * `:credentials` - egit's, as `%{type: :token, token: token}`: see
+      [its documentation](https://github.com/saleyn/egit/blob/main/CREDENTIALS.md)
     * `:headers` - extra HTTP headers, `["Name: value"]`, sent on every
       request of the operation: `["Authorization: Bearer " <> token]` for a
       server that takes a bearer token. They authenticate the LFS transfer
       too.
     * `:lfs_transfer` - how `push/3` uploads LFS objects, a
       `GitStore.LFS.Transfer` (see there)
-    * `:progress` - `{pid, ref}`, handed to egit as is: `pid` receives
-      egit's progress messages while git transfers, tagged with `ref` (their
-      shape: `Egit`'s "Network operations"). `checkout/4` reports its clone,
-      `pull/3` its fetch only (the fast-forward is local), `push/3` its git
-      push, not the LFS upload before it. A clone skipped because the
-      repository is already there sends nothing.
+    * `:progress` - `{pid, ref}`: while git transfers, `pid` receives
+      `{:egit_progress, ref, :fetch | :push, %{done: n, total: n, bytes: n}}`.
+      `checkout/4` reports its clone, `pull/3` its fetch only (the
+      fast-forward is local), `push/3` its git push, not the LFS upload
+      before it. A clone skipped because the repository is already there
+      sends nothing.
 
   egit's `:deferred` (the host was unreachable while the app was in the
   background) is `{:error, :deferred}`: egit runs the operation again when
@@ -273,7 +276,7 @@ defmodule GitStore.GitRepo do
   messages}}`, see [A refused push](#module-a-refused-push).
 
   First, the content of the LFS pointers that the pushed commits refer to
-  and the server lacks is uploaded (`GitStore.LFS.upload/6`): a failed
+  and the server lacks is uploaded (see `GitStore.LFS`): a failed
   upload is `{:error, {:lfs_upload, oid, reason}}`, and nothing is pushed.
   """
   @spec push(t(), String.t() | nil, [opt()]) :: :ok | {:error, error()}

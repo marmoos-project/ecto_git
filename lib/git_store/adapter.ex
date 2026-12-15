@@ -1,6 +1,28 @@
 defmodule GitStore.Adapter do
   @moduledoc """
-  Ecto adapter for a git-backed repository.
+  The Ecto adapter: each record is a file in a git repository, each write a
+  commit.
+
+      defmodule MyApp.Repo do
+        use Ecto.Repo, otp_app: :my_app, adapter: GitStore.Adapter
+      end
+
+      config :my_app, MyApp.Repo,
+        path: "/var/lib/my_app/notes",
+        author: {"My app", "app@example.com"}
+
+  Options of the repo config:
+
+    * `:path` - the directory of the repository, absolute, required. It is
+      created if it does not exist
+    * `:author` - `{name, email}`, who signs the commits (see
+      [Author](#module-author))
+    * `:flat` - when `true`, `:path` holds several repositories instead of
+      being one (see [Repositories](#module-repositories)). Defaults to
+      `false`
+
+  The repo has Ecto's writes and transactions, and no queries: documents are
+  read with `GitStore`.
 
   Only a schema defined with `GitStore.Schema.Document.document/2` is stored
   here; any other schema, or a bare source, raises.
@@ -14,9 +36,9 @@ defmodule GitStore.Adapter do
 
   A commit is signed with the git config's `user.name` and `user.email`,
   which a device may not have (Android has no `HOME`, so no global config).
-  `:author`, `{name, email}`, both non-empty (git needs both), gives them: an option of
-  the repo config, the default, or of a write or `Repo.transaction/2`. Before
-  a commit, it is written to the repository's local config. A write in a
+  `:author`, `{name, email}`, both non-empty (git needs both), gives them:
+  an option of the repo config, the default, or of a write or
+  `Repo.transaction/2`. Before a commit, it is written to the repository's local config. A write in a
   transaction commits with the transaction's author. Without one, the git
   config's is used.
 
@@ -133,8 +155,12 @@ defmodule GitStore.Adapter do
   Opens the git repository at `:path`, creating it if needed; with
   `flat: true`, only creates the directory.
 
-  The repo config must give an absolute `:path`. The app fills it in, e.g.
-  from its `Repo.init/2`: `{:ok, Keyword.put(config, :path, Egit.path("logbook"))}`.
+  The repo config must give an absolute `:path`. One only known at run time is
+  set in the repo's `c:Ecto.Repo.init/2`:
+
+      def init(_context, config) do
+        {:ok, Keyword.put(config, :path, Path.expand("~/notes"))}
+      end
   """
   @impl Ecto.Adapter
   def init(config) do

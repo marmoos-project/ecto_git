@@ -2,7 +2,44 @@ defmodule GitStore.Schema do
   @moduledoc """
   Defines documents stored in git, and repositories laying them out.
 
-  `timestamps()` are `:utc_datetime_usec` (`@timestamps_opts`).
+      defmodule Comment do
+        use GitStore.Schema
+
+        @primary_key {:at, GitStore.Timestamp, autogenerate: true}
+        document "comments" do
+          body :text
+        end
+      end
+
+      defmodule Note do
+        use GitStore.Schema
+
+        @primary_key {:slug, :string, autogenerate: false}
+        document "notes" do
+          field :title, :string
+          body :text
+          collection :comments, Comment
+        end
+      end
+
+      defmodule Notebook do
+        use GitStore.Schema
+
+        repo "notebook" do
+          collection :notes, Note
+        end
+      end
+
+  A `Note` whose slug is `tides` is the file `notes/tides.md`: its title in
+  the YAML front matter, its text below. Its comments are in
+  `notes/tides/comments/`, each named after its time. A comment is written
+  there once `cast_parent/3` has told it its note:
+
+      %Comment{text: "And tomorrow?"}
+      |> GitStore.Schema.cast_parent(:comments, note)
+      |> Repo.insert()
+
+  ## Options
 
   Options of `use GitStore.Schema`:
 
@@ -13,8 +50,9 @@ defmodule GitStore.Schema do
 
   A module defines either a document, with `GitStore.Schema.Document.document/2`
   and a block, or a repository, with `GitStore.Schema.Repo.repo/2`. Collections
-  are declared in either with `GitStore.Schema.Collection.collection/2`; both
-  are a `GitStore.Container`, as is a document struct.
+  are declared in either with `GitStore.Schema.Collection.collection/3`.
+
+  `timestamps()` are `:utc_datetime_usec` (`@timestamps_opts`).
 
   ## Documents
 
@@ -44,8 +82,7 @@ defmodule GitStore.Schema do
 
   `__git_schema__/1` answers, for any module defined here, `:type`,
   `:collections`, `:collection_dirs`, `:documents` and `:singleton`, which
-  code dispatching on
-  either type (as `GitStore.Container`) relies on. A document also answers
+  code dispatching on either type relies on. A document also answers
   `:body`, `:codec` and `:version`; a repo `:name`.
 
   These functions, and those of `GitStore` and `GitStore.Media`, take only
@@ -123,7 +160,7 @@ defmodule GitStore.Schema do
     quote do
       use Ecto.Schema
 
-      # timestamps() are UTC, with microseconds, in every model.
+      # timestamps() are UTC, with microseconds, in every document.
       @timestamps_opts [type: :utc_datetime_usec]
 
       import Ecto.Schema, only: [embedded_schema: 1]
@@ -192,16 +229,16 @@ defmodule GitStore.Schema do
 
   @doc """
   The collections of a document schema or struct, or of a repo, by name:
-  their schema. See `GitStore.Container`.
+  their schema.
   """
-  @spec collections(Container.t()) :: %{atom() => module()}
+  @spec collections(Ecto.Schema.t() | module()) :: %{atom() => module()}
   defdelegate collections(container), to: Container
 
   @doc """
   The singleton documents of a repo, by name: their schema; none for a
-  document. See `GitStore.Container`.
+  document.
   """
-  @spec documents(Container.t()) :: %{atom() => module()}
+  @spec documents(Ecto.Schema.t() | module()) :: %{atom() => module()}
   defdelegate documents(container), to: Container
 
   @doc """
@@ -227,7 +264,7 @@ defmodule GitStore.Schema do
   Raises `ArgumentError` on an unknown collection, a struct of another
   schema than the collection's, or a parent struct without its primary key.
   """
-  @spec cast_parent(Ecto.Schema.t(), atom(), Container.t()) :: Ecto.Schema.t()
+  @spec cast_parent(Ecto.Schema.t(), atom(), Ecto.Schema.t() | module()) :: Ecto.Schema.t()
   def cast_parent(%schema{} = struct, name, parent) do
     case Collection.fetch!(parent, name) do
       ^schema ->

@@ -1,14 +1,24 @@
 defmodule GitStore.MixProject do
   use Mix.Project
 
+  @version "0.1.5"
+  @source_url "https://github.com/marmoos-project/ecto_git"
+
   def project do
     [
       app: :git_store,
-      version: "0.1.5",
-      elixir: "~> 1.20",
+      version: @version,
+      elixir: "~> 1.19",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
-      deps: deps()
+      deps: deps(),
+      name: "ecto_git",
+      description:
+        "An Ecto adapter that stores each record as a Markdown or YAML file " <>
+          "in a git repository, and each write as a commit",
+      source_url: @source_url,
+      package: package(),
+      docs: docs()
     ]
   end
 
@@ -38,7 +48,53 @@ defmodule GitStore.MixProject do
       # may give its own.
       {:req, "~> 0.5", optional: true},
       {:stream_data, "~> 1.2", only: :test},
-      {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false}
+    ]
+  end
+
+  # `git_store` is another package on Hex.
+  defp package do
+    [
+      name: "ecto_git",
+      licenses: ["Apache-2.0"],
+      links: %{
+        "GitHub" => @source_url,
+        "Changelog" => @source_url <> "/blob/master/CHANGELOG.md"
+      },
+      files: ~w(lib .formatter.exs mix.exs README.md CHANGELOG.md LICENSE)
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      source_ref: "v#{@version}",
+      extras: ["README.md", "CHANGELOG.md", "LICENSE"],
+      groups_for_modules: [
+        Schemas: [
+          GitStore.Schema,
+          GitStore.Schema.Document,
+          GitStore.Schema.Repo,
+          GitStore.Schema.Collection,
+          GitStore.Reference,
+          GitStore.Timestamp
+        ],
+        Medias: [
+          GitStore.Media,
+          GitStore.LFS,
+          GitStore.LFS.Pointer,
+          GitStore.LFS.Transfer,
+          GitStore.LFS.Transfer.Req
+        ],
+        Sync: [GitStore.GitRepo],
+        Codecs: [
+          GitStore.Codec,
+          GitStore.Codec.Markdown,
+          GitStore.Codec.Yaml,
+          GitStore.Codec.FrontMatter
+        ]
+      ]
     ]
   end
 end

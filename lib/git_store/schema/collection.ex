@@ -115,7 +115,7 @@ defmodule GitStore.Schema.Collection do
   schema or struct: a document schema, or `GitStore.Media`. Raises
   `ArgumentError` if it declares no such collection.
   """
-  @spec fetch!(Container.t(), atom()) :: module()
+  @spec fetch!(Ecto.Schema.t() | module(), atom()) :: module()
   def fetch!(container, name) do
     case Container.collections(container) do
       %{^name => schema} ->
@@ -133,7 +133,7 @@ defmodule GitStore.Schema.Collection do
   no such collection. See `GitStore.Schema.collection_dir/2` for the
   directory relative to the repository's root.
   """
-  @spec dir!(Container.t(), atom()) :: Path.t()
+  @spec dir!(Ecto.Schema.t() | module(), atom()) :: Path.t()
   def dir!(container, name) do
     fetch!(container, name)
     Map.fetch!(Container.module(container).__git_schema__(:collection_dirs), name)

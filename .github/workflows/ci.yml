@@ -54,3 +54,9 @@ jobs:
 
       - name: Tests
         run: mix test
+
+      # A reference to what isn't there, or is hidden, fails.
+      - name: Docs
+        run: mix docs --warnings-as-errors
+        env:
+          MIX_ENV: dev

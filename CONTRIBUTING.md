@@ -11,7 +11,7 @@ For a problem with a file, its content helps most.
 
 ## Running the tests
 
-You need Elixir 1.20, the `git` command, and what egit needs to compile: a C++20
+You need Elixir 1.19 or later, the `git` command, and what egit needs to compile: a C++20
 compiler, `make`, `pkg-config` and libgit2's headers (the README's
 "Installation" has the packages).
 
@@ -35,6 +35,7 @@ $ mix format --check-formatted
 $ mix compile --warnings-as-errors
 $ mix credo
 $ mix test
+$ MIX_ENV=dev mix docs --warnings-as-errors
 ```
 
 ## Proposing a change

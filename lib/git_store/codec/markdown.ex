@@ -1,8 +1,8 @@
 defmodule GitStore.Codec.Markdown do
   @moduledoc """
-  Stores a model as a markdown document with a YAML front matter, at
-  `<repository>/<source>/<id>.md`, `<source>` being the struct's source:
-  see `GitStore.Schema`.
+  Stores a document as a markdown file with a YAML front matter, the default
+  codec. The file is `<repository>/<source>/<id>.md`, `<source>` being the
+  struct's source: see `GitStore.Schema`.
   """
   @behaviour GitStore.Codec
 

@@ -1,16 +1,25 @@
 defmodule GitStore do
   @moduledoc """
-  Models stored as files in a git repository, through an Ecto repo on
+  Reads documents from a git repository, through an Ecto repo on
   `GitStore.Adapter`.
 
-  This module reads and writes the files; `GitStore.Schema.load/2` and
-  `GitStore.Schema.dump/1` turn them into structs and back, with the
-  schema's codec. A schema that does not use `GitStore.Schema` raises
-  `ArgumentError`.
+  Documents are written with the Ecto repo itself (`Repo.insert/2`,
+  `Repo.update/2`, `Repo.delete/2`), which has no queries. Reading is here:
 
-  The repository is the one `GitStore.Adapter.repository/2`
-  selects: a `:prefix` option of `read/4`, or a struct's
-  `__meta__.prefix`.
+    * `read/4` - one document, by its path
+    * `get/4` - a singleton document of a repository
+    * `load/4` - a collection, sorted and paginated
+    * `preload/4` - the collections of documents already read
+
+  `move/4` moves a document to another collection or repository.
+
+      {:ok, note} = GitStore.read(Repo, Note, "notes/tides.md")
+      {:ok, notes} = GitStore.load(Repo, Notebook, :notes, order: :desc, limit: 10)
+      {:ok, note} = GitStore.preload(Repo, note, :comments)
+
+  The schemas are defined with `GitStore.Schema`; any other raises
+  `ArgumentError`. With several repositories, the `:prefix` option, or a
+  struct's `__meta__.prefix`, selects one: see `GitStore.Adapter`.
   """
   import GitStore.Utils
 
@@ -101,7 +110,7 @@ defmodule GitStore do
 
   @doc """
   Reads the collection `name` of `parent`, declared with
-  `GitStore.Schema.collection/2`, with `read/4`: the documents directly in
+  `GitStore.Schema.Collection.collection/3`, with `read/4`: the documents directly in
   its directory (`GitStore.Schema.collection_dir/2`) with the codec's
   extension, sorted by file name. Their source is that directory.
 

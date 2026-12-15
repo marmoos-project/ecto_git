@@ -1,16 +1,15 @@
 defmodule GitStore.GitRepo.Worker do
-  @moduledoc """
-  Runs `GitStore.GitRepo`'s git operations, each in a task of its own,
-  supervised by this `Task.Supervisor` (started by `GitStore.Application`).
-
-  `start/2` launches a function and returns a reference at once; the task
-  sends its result to the launcher as `{GitStore.GitRepo.Worker, ref,
-  result}`. `await/2` waits for it, and stops the task on timeout.
-
-  egit's network operations are asynchronous and report to the process that
-  asked: run in a task, `network/3` waits for that report, so the launcher's
-  mailbox only ever gets the one result message.
-  """
+  @moduledoc false
+  # Runs `GitStore.GitRepo`'s git operations, each in a task of its own,
+  # supervised by this `Task.Supervisor` (started by `GitStore.Application`).
+  #
+  # `start/2` launches a function and returns a reference at once; the task
+  # sends its result to the launcher as `{GitStore.GitRepo.Worker, ref,
+  # result}`. `await/2` waits for it, and stops the task on timeout.
+  #
+  # egit's network operations are asynchronous and report to the process that
+  # asked: run in a task, `network/3` waits for that report, so the launcher's
+  # mailbox only ever gets the one result message.
 
   @type result :: term()
 

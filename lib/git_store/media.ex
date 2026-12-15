@@ -56,7 +56,7 @@ defmodule GitStore.Media do
   pointer's, `content_type` comes from the name, `lfs` is `%{oid: oid}`, and
   `full_path` is the cached content when it is there, `nil` when it is not.
   `fetch/3` downloads a missing one, through the LFS batch API of the
-  repository's remote: screens call it when they show a media.
+  repository's remote: call it when the media is needed.
 
   `GitStore.GitRepo.push/3` uploads, first, the content of every pointer the
   pushed commits refer to and the server lacks: a push never leaves the

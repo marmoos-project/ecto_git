@@ -114,7 +114,7 @@ def deps do
 end
 ```
 
-It needs Elixir 1.20. Git operations go through
+It needs Elixir 1.20; the next version runs on 1.19 too. Git operations go through
 [egit](https://github.com/saleyn/egit), which compiles a C++20 library against
 the libgit2 of your system:
 
@@ -141,9 +141,8 @@ CI runs on Ubuntu. Fedora and macOS are not tested.
 ## More
 
 - [CHANGELOG.md](CHANGELOG.md): what each version changes.
-- [docs/yaml_codec.md](docs/yaml_codec.md): how plain YAML documents are
-  written.
-- [CONTRIBUTING.md](CONTRIBUTING.md): running the tests, proposing a change.
+- [CONTRIBUTING.md](https://github.com/marmoos-project/ecto_git/blob/master/CONTRIBUTING.md):
+  running the tests, proposing a change.
 
 ## License
 

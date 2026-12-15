@@ -1,6 +1,6 @@
 defmodule GitStore.Codec.Yaml do
   @moduledoc """
-  Stores a model as a plain YAML file, at `<repository>/<source>/<id>.yaml`,
+  Stores a document as a plain YAML file, at `<repository>/<source>/<id>.yaml`,
   `<source>` being the struct's source: see `GitStore.Schema`.
 
   For documents with no body and a deep structure, better read and diffed as
