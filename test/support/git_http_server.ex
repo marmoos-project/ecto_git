@@ -10,28 +10,38 @@ defmodule GitStore.Test.GitHttpServer do
   connection (`Connection: close`). The request body, read whole (by
   `Content-Length` or chunked), is written to a file that is the CGI's
   stdin: an Erlang port cannot close its stdin while reading its stdout.
+
+  With `hold: true`, the first request is not served until `release/0`.
   """
 
   @doc "Starts serving `root`; returns the port."
-  def start(root) do
+  def start(root, opts \\ []) do
     {:ok, listen} =
       :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
 
     {:ok, port} = :inet.port(listen)
     owner = self()
-    spawn_link(fn -> accept(listen, root, owner) end)
+    hold? = Keyword.get(opts, :hold, false)
+    spawn_link(fn -> accept(listen, root, owner, hold?) end)
     port
   end
 
-  defp accept(listen, root, owner) do
-    {:ok, socket} = :gen_tcp.accept(listen)
-    pid = spawn(fn -> serve(socket, root, owner) end)
-    :ok = :gen_tcp.controlling_process(socket, pid)
-    send(pid, :go)
-    accept(listen, root, owner)
+  @doc "Waits for the request that `hold: true` holds, and lets it be served."
+  def release do
+    receive do
+      {:git_http_held, pid} -> send(pid, :release)
+    end
   end
 
-  defp serve(socket, root, owner) do
+  defp accept(listen, root, owner, hold?) do
+    {:ok, socket} = :gen_tcp.accept(listen)
+    pid = spawn(fn -> serve(socket, root, owner, hold?) end)
+    :ok = :gen_tcp.controlling_process(socket, pid)
+    send(pid, :go)
+    accept(listen, root, owner, false)
+  end
+
+  defp serve(socket, root, owner, hold?) do
     receive do
       :go -> :ok
     end
@@ -40,6 +50,14 @@ defmodule GitStore.Test.GitHttpServer do
     {:ok, {:http_request, method, {:abs_path, target}, _version}} = :gen_tcp.recv(socket, 0)
     headers = read_headers(socket, %{})
     send(owner, {:git_http, method, target, headers})
+
+    if hold? do
+      send(owner, {:git_http_held, self()})
+
+      receive do
+        :release -> :ok
+      end
+    end
 
     :ok = :inet.setopts(socket, packet: :raw)
     body = read_body(socket, headers)

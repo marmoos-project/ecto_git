@@ -162,6 +162,10 @@ package); after that, `mix hex.retire` and a new version.
   the release workflow of §6. Requires: 29.2.
 - **29.7** — GitStore runs on egit from Hex, through `:git_repo`, under its
   Hex application name. Requires: 29.6; needs an egit release on Hex.
+  `GitStore.Adapter.GitDir.settled?/1` (29.17) has to change with it: during a
+  clone, `:git_repo` answers `not_ready` at once instead of making the caller
+  wait, and `clone` on a path that has a process is `{error, already_open}`.
+  The tests of 29.17 must pass there.
 - **29.8** — 0.3.0 is on Hex with its docs, published by hand, and the next
   version is published from its tag. Requires: 29.4, 29.7.
 - **29.17** — A repository that was removed, or whose checkout timed out, can be

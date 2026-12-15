@@ -36,7 +36,47 @@ defmodule GitStore.Adapter.GitDir do
   """
   @spec open(Path.t(), String.t()) :: {:ok, Egit.repo()} | {:error, term()}
   def open(path, branch) do
-    if path(path), do: Egit.init(path), else: create(path, branch)
+    if path(path) || settled?(path), do: Egit.init(path), else: create(path, branch)
+  end
+
+  @doc """
+  Whether there is a repository at `path`, once egit has finished what it is
+  doing there.
+
+  egit keeps one process per path, and `Egit.init/2` and `Egit.clone/3` return
+  it when there is one, doing nothing else. That process may be:
+
+    * cloning: this waits for the end of the clone, however long. Closing the
+      process would not stop the clone, which would then write to the same
+      files as the next one
+    * stale, its repository removed or renamed since: it is closed, so that
+      another can be created at `path`
+  """
+  @spec settled?(Path.t()) :: boolean()
+  def settled?(path) do
+    case Egit.open(path) do
+      {:ok, repo} ->
+        wait(repo)
+        there? = path(path) != nil
+        unless there?, do: Egit.close(repo)
+        there?
+
+      {:error, _reason} ->
+        path(path) != nil
+    end
+  end
+
+  @doc """
+  Waits until egit's process `repo` answers: it has then finished what it was
+  asked before, or it has stopped.
+  """
+  @spec wait(Egit.repo()) :: :ok
+  def wait(repo) do
+    _ = Egit.run(repo, :list_remotes, [], :infinity)
+    :ok
+  catch
+    # A clone that fails stops its process.
+    :exit, _reason -> :ok
   end
 
   defp create(path, branch) do

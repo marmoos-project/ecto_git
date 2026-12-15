@@ -42,8 +42,8 @@ defmodule GitStore.GitRepo do
   their own, so egit's messages never reach the caller.
   Options of the network operations (`checkout/4`, `push/3`, `pull/3`):
 
-    * `:timeout` - in ms, defaults to `60_000`: the operation is stopped, and
-      the result is `{:error, :timeout}`
+    * `:timeout` - in ms, defaults to `60_000`: the result is then
+      `{:error, :timeout}` (see [Timeouts](#module-timeouts))
     * `:credentials` - egit's, as `%{type: :token, token: token}`: see
       [its documentation](https://github.com/saleyn/egit/blob/main/CREDENTIALS.md)
     * `:headers` - extra HTTP headers, `["Name: value"]`, sent on every
@@ -63,6 +63,19 @@ defmodule GitStore.GitRepo do
   background) is `{:error, :deferred}`: egit runs the operation again when
   the app is active, but nobody waits for it then.
 
+  ## Timeouts
+
+  A timeout ends the wait, not the operation: git can't be interrupted, so what
+  it was doing goes on in the background, and the next operation on the same
+  repository comes after it. So after `{:error, :timeout}`:
+
+    * a checkout may still complete. Call `checkout/4` again: it waits for the
+      clone that is running, within its own `:timeout`, rather than start
+      another
+    * a pull may have fetched only. Pull again
+    * a push may still reach the server. Push again: it has nothing to send if
+      it did
+
   ## A refused push
 
   A push the server refuses, for any of its refs, is `{:error, {:rejected,
@@ -80,6 +93,7 @@ defmodule GitStore.GitRepo do
   import GitStore.Utils
 
   alias GitStore.Adapter
+  alias GitStore.Adapter.GitDir
   alias GitStore.GitRepo.Worker
   alias GitStore.Schema
 
@@ -225,8 +239,10 @@ defmodule GitStore.GitRepo do
   See the guide [Syncing two devices](syncing-two-devices.md).
 
   A repository already there is not cloned again: `git_repo` is written to
-  it. Raises `ArgumentError` without an `"origin"` remote, or when
-  `repo_layout` is not a repo.
+  it. If its directory was removed or renamed, it is cloned again.
+
+  Raises `ArgumentError` without an `"origin"` remote, or when `repo_layout` is
+  not a repo.
   """
   @spec checkout(t(), module(), module(), [opt()]) :: {:ok, t()} | {:error, error()}
   def checkout(%__MODULE__{} = git_repo, repo, repo_layout, opts \\ []) do
@@ -272,10 +288,14 @@ defmodule GitStore.GitRepo do
   end
 
   defp clone(origin, path, egit_opts) do
-    if File.dir?(Path.join(path, ".git")) do
+    if GitDir.settled?(path) do
       :ok
     else
-      with {:ok, _repo} <- Worker.clone(URI.to_string(origin), path, egit_opts), do: :ok
+      case Worker.clone(URI.to_string(origin), path, egit_opts) do
+        # Another checkout started one meanwhile.
+        {:error, :already_open} -> clone(origin, path, egit_opts)
+        result -> result
+      end
     end
   end
 

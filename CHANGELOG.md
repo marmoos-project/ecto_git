@@ -30,6 +30,16 @@ for additions and fixes. See
   parentheses in a project that has `import_deps: [:git_store]` in its
   `.formatter.exs`.
 
+### Fixed
+
+- `GitStore.GitRepo.checkout/4` clones again a repository whose directory was
+  removed or renamed while the application runs. It waited for its whole
+  `:timeout` before, every time, until the application restarted.
+- `checkout/4`, called again after a timeout, or twice at once, waits for the
+  clone that is running and uses it.
+- An insert creates again a repository whose directory was removed. It raised
+  `cannot create git repository`.
+
 ## [0.1.5] - 2026-12-15
 
 No code change since 0.1.4.

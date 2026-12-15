@@ -73,6 +73,33 @@ defmodule GitStore.AdapterPrefixTest do
     assert_raise RuntimeError, ~r/git commit failed/, fn -> Repo.transaction(fun) end
   end
 
+  describe "a repository whose directory was removed" do
+    test "is created again by the next insert", %{root: root} do
+      dir = Path.join(root, "a")
+      {:ok, _note} = Repo.insert(note("before"), prefix: "a")
+      File.rm_rf!(dir)
+
+      assert {:ok, _note} = Repo.insert(note("after"), prefix: "a")
+      assert subjects(dir) == ["insert notes/after.md"]
+      assert File.read!(Path.join(dir, ".git/HEAD")) == "ref: refs/heads/master\n"
+      assert clean?(dir)
+    end
+
+    # The repo's own process watches egit's, and opens it again too.
+    test "at the root too", %{tmp_dir: tmp} do
+      dir = Path.join(tmp, "alone")
+      start_supervised!({RootRepo, path: dir, initial_branch: "main"})
+
+      for id <- ~w(a b c) do
+        {:ok, _note} = RootRepo.insert(note(id))
+        assert subjects(dir) == ["insert notes/#{id}.md"]
+        assert File.read!(Path.join(dir, ".git/HEAD")) == "ref: refs/heads/main\n"
+        assert clean?(dir)
+        File.rm_rf!(dir)
+      end
+    end
+  end
+
   describe "flat root" do
     test "is a plain directory", %{root: root} do
       assert File.dir?(root)

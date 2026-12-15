@@ -11,6 +11,8 @@ defmodule GitStore.GitRepo.Worker do
   # asked: run in a task, `network/3` waits for that report, so the launcher's
   # mailbox only ever gets the one result message.
 
+  alias GitStore.Adapter.GitDir
+
   @type result :: term()
 
   @doc false
@@ -44,7 +46,8 @@ defmodule GitStore.GitRepo.Worker do
 
   @doc """
   Runs `fun` in a task, and waits for its result, at most `timeout` ms: the
-  task is then stopped, and the result is `{:error, :timeout}`.
+  task is then stopped, and the result is `{:error, :timeout}`. A git operation
+  that egit has started goes on, in egit's process.
   """
   @spec run((-> result()), timeout()) :: result() | {:error, :timeout}
   def run(fun, timeout) do
@@ -100,21 +103,27 @@ defmodule GitStore.GitRepo.Worker do
 
   @doc """
   In a task: clones `url` into `path` with `Egit.clone/3`, and waits for
-  egit's report: `{:ok, repo}` or `{:error, reason}`.
+  egit's report: `:ok` or `{:error, reason}`.
+
+  `{:error, :already_open}` when egit had a process for `path`: it returns that
+  one, clones nothing, and reports nothing.
   """
-  @spec clone(String.t(), Path.t(), map()) :: {:ok, Egit.repo()} | {:error, term()}
+  @spec clone(String.t(), Path.t(), map()) :: :ok | {:error, term()}
   def clone(url, path, opts) do
-    with {:ok, repo} <- Egit.clone(url, path, opts),
-         :ok <- report(repo, :clone) do
-      {:ok, repo}
+    with {:ok, repo} <- Egit.clone(url, path, opts) do
+      # The report, if there is one, is sent before the answer to this.
+      GitDir.wait(repo)
+      report(repo, :clone, 0)
     end
   end
 
-  defp report(repo, op) do
+  defp report(repo, op, timeout \\ :infinity) do
     receive do
       {:egit, ^repo, {^op, :ok}} -> :ok
       {:egit, ^repo, {^op, :deferred}} -> {:error, :deferred}
       {:egit, ^repo, {^op, {:error, reason}}} -> {:error, reason}
+    after
+      timeout -> {:error, :already_open}
     end
   end
 end

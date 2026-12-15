@@ -246,6 +246,90 @@ defmodule GitStore.GitRepoTest do
     end
   end
 
+  describe "checkout/4 where egit has a process already" do
+    @timeout 10_000
+
+    # Nothing is wrong with the server: an error here is a checkout that waits
+    # for a report that never comes.
+    defp checkout(uri, timeout \\ @timeout),
+      do: uri |> GitRepo.init() |> GitRepo.checkout(Repo, Voyage, timeout: timeout)
+
+    # A server that holds the first request of a clone.
+    defp held(origin) do
+      port = GitHttpServer.start(Path.dirname(origin), hold: true)
+      URI.new!("http://127.0.0.1:#{port}/trip.git")
+    end
+
+    # git asks for the refs once per clone.
+    defp clones(acc \\ 0) do
+      receive do
+        {:git_http, :GET, _path, _headers} -> clones(acc + 1)
+      after
+        0 -> acc
+      end
+    end
+
+    defp trip, do: GitStore.get(Repo, Voyage, :meta, prefix: "voyage-trip")
+
+    test "the directory was removed", %{uri: uri} do
+      File.rm_rf!(checkout!(uri).path)
+
+      assert {:ok, %GitRepo{branches: %{"main" => "origin"}}} = checkout(uri)
+      assert {:ok, %Trip{name: "Out"}} = trip()
+    end
+
+    test "the directory was renamed", %{root: root, uri: uri} do
+      File.rename!(checkout!(uri).path, Path.join(root, "aside"))
+
+      assert {:ok, _git_repo} = checkout(uri)
+      assert {:ok, %Trip{}} = trip()
+      assert {:ok, %Trip{}} = GitStore.get(Repo, Voyage, :meta, prefix: "aside")
+    end
+
+    test "a checkout timed out, and its clone is running", %{origin: origin} do
+      uri = held(origin)
+      assert {:error, :timeout} = checkout(uri, 100)
+
+      again = Task.async(fn -> checkout(uri) end)
+      refute Task.yield(again, 100)
+      GitHttpServer.release()
+
+      assert {:ok, %GitRepo{remotes: %{"origin" => ^uri}}} = Task.await(again)
+      assert {:ok, %Trip{name: "Out"}} = trip()
+      assert clones() == 1
+    end
+
+    test "a checkout timed out, and its directory was removed", %{root: root, origin: origin} do
+      uri = held(origin)
+      assert {:error, :timeout} = checkout(uri, 100)
+      File.rm_rf!(Path.join(root, "voyage-trip"))
+
+      again = Task.async(fn -> checkout(uri) end)
+      GitHttpServer.release()
+
+      assert {:ok, _git_repo} = Task.await(again)
+      assert {:ok, %Trip{name: "Out"}} = trip()
+    end
+
+    test "two at once make one clone", %{origin: origin} do
+      uri = held(origin)
+      tasks = for _ <- 1..2, do: Task.async(fn -> checkout(uri) end)
+      GitHttpServer.release()
+
+      assert [{:ok, git_repo}, {:ok, git_repo}] = Task.await_many(tasks)
+      assert clones() == 1
+    end
+
+    test "after a failure, the next one clones", %{tmp_dir: dir, origin: origin, uri: uri} do
+      away = Path.join(dir, "away.git")
+      File.rename!(origin, away)
+      assert {:error, {:git, _message}} = checkout(uri)
+
+      File.rename!(away, origin)
+      assert {:ok, _git_repo} = checkout(uri)
+    end
+  end
+
   describe ":progress" do
     # egit's messages come from its repository process, not through the
     # worker's result: wait for them rather than read the mailbox at once.
