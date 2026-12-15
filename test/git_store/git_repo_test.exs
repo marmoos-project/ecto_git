@@ -62,7 +62,7 @@ defmodule GitStore.GitRepoTest do
   end
 
   test "prefix/2 keeps a segment that is already the prefix" do
-    # A server naming its repositories by their prefix (marmoos_backend):
+    # A server naming its repositories by their prefix:
     # the checkout has the prefix it was created with.
     assert GitRepo.prefix(Voyage, URI.new!("https://host/git/voyage-1")) == "voyage-1"
     assert GitRepo.prefix(Voyage, URI.new!("https://host/git/voyage-1.git/")) == "voyage-1"

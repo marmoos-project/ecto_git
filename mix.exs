@@ -28,7 +28,7 @@ defmodule GitStore.MixProject do
     [
       {:ecto, "~> 3.14"},
       # Pinned to a commit of egit's `mob` branch, so that a tag of git_store
-      # fixes the libgit2 it was tested with (docs/releases.md). Consumers
+      # fixes the libgit2 it was tested with (RELEASING.md). Consumers
       # override egit with the same commit.
       {:egit, github: "marmoos-project/egit", ref: "79f67d8"},
       {:yaml_elixir, "~> 2.12"},

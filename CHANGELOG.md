@@ -1,63 +1,101 @@
 # Changelog
 
-Versions follow SemVer, 0.x style: the minor version moves when a public
-function or behaviour a consumer relies on is removed or changed, the patch
-version for additions, fixes and dependency bumps. How to release:
-[docs/releases.md](docs/releases.md).
+All notable changes to this project are listed here, in the format of
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.1.4
+Versions follow [SemVer](https://semver.org), in its 0.x form: the minor
+version moves when something you rely on changes or goes, the patch version
+for additions and fixes. See [RELEASING.md](RELEASING.md).
 
-- `:progress` on `GitStore.GitRepo.checkout/4`, `pull/3` and `push/3`:
-  `{pid, ref}`, passed to egit, which sends `pid` the progress of the clone,
-  fetch or push while it runs. Without it nothing is sent.
-- egit bumped to `79f67d8` (egit 10.40: transfer progress).
+## [Unreleased]
 
-## 0.1.3
+### Added
 
-- egit bumped to `6dc4b67`. (`mix.exs` still said `0.1.2` at this tag.)
+- The Apache-2.0 licence.
 
-## 0.1.2
+### Changed
 
-- **Fix (speed)**: `GitStore.Codec.FrontMatter.protect_strings/1` checks the
-  strings Ymlr writes plain in one YAML parse instead of one each. Writing
-  a document of thousands of strings took seconds (Marmoos' Safetics
-  checklist: 1.5 s for its 42 catalogs, 79 ms now). The output is
-  byte-identical.
-- `GitStore.Schema.to_document/1`: a document's mapping as `decode/1` reads
-  back what `dump/1` writes, without writing and parsing it.
+- The repository is now `marmoos-project/ecto_git`. Its old address,
+  `marmoos-project/git_store`, redirects here. The OTP application is still
+  `:git_store`, and the modules are still `GitStore.*`.
 
-## 0.1.1
+## 0.2.0 to 0.2.2
 
-- **Fix**: the YAML writers (`GitStore.Codec.Yaml`, and front matter in
-  `GitStore.Codec.FrontMatter`) quote strings that yamerl would read back as
-  something else. Ymlr wrote `1.`, `.5` or `1.e3` plain, which came back as
-  floats. Each string Ymlr would write plain is now decoded on its own, and is
-  single-quoted if it does not decode to itself.
-- `GitStore.Codec.FrontMatter.protect_strings/1`, public, so code writing
-  YAML with Ymlr directly can apply the same quoting.
+Tags of an experiment, since abandoned. They are not on `master`, and no later
+version contains them. Don't use them.
 
-## 0.1.0
+## [0.1.4] - 2026-12-04
 
-First tagged release.
+### Added
 
-- **Schemas** (`GitStore.Schema`): Ecto-style documents and collections
-  stored as files in a git repository, with changesets; collections may sit
-  in their own directory (`:dir`); `GitStore.Timestamp` fields.
-- **Repos** (`GitStore.Schema.Repo`, `GitStore.GitRepo`): several
-  repositories under one root, each addressed by its prefix; commits signed
-  with an `:author`; transactions over several repositories, committed in
-  the order they were first written to (not atomically). Remotes are
-  reached over HTTPS with credentials and extra HTTP headers, which LFS
-  requests carry too.
-- **Codecs**: markdown with a YAML front matter (the default), and plain YAML
-  files (`GitStore.Codec.Yaml`). An empty body reads as `nil`.
-- **References** (`GitStore.Reference`): a field pointing at another
-  repository, by its origin URL, checked out or not.
-- **Medias**: LFS pointers in git and their objects in a local cache, with
-  the LFS batch API for upload and download (`GitStore.Media`,
-  `GitStore.LFS`, the default transfer over `Req`, optional).
-- **Moving documents** with their collections to another collection or
-  another repository (`GitStore.move/4`), LFS objects copied between
-  repositories.
-- **Linked worktrees** read and written like any checkout.
-- egit is pinned to commit `fe25f82` of its `mob` branch.
+- Progress of network operations: `GitStore.GitRepo.checkout/4`, `pull/3` and
+  `push/3` take `:progress`, a `{pid, ref}`, and `pid` receives messages while
+  git transfers.
+
+## [0.1.3] - 2026-12-03
+
+### Changed
+
+- egit updated, with HTTPS on iOS. `mix.exs` still says `0.1.2` at this tag.
+
+### Fixed
+
+- A write could undo what the `git` command had committed or staged in the same
+  repository while the repo was running (egit).
+
+## [0.1.2] - 2026-11-30
+
+### Added
+
+- `GitStore.Schema.to_document/1`: a document as a plain map, as its file would
+  be read back, without writing or parsing it.
+
+### Fixed
+
+- Writing a document of thousands of strings took seconds. The strings are now
+  checked in one parse instead of one each, and the files are the same to the
+  byte.
+
+## [0.1.1] - 2026-11-29
+
+### Added
+
+- `GitStore.Codec.FrontMatter.protect_strings/1`, for code that writes YAML with
+  Ymlr itself and wants the same quoting.
+
+### Fixed
+
+- Strings such as `1.`, `.5` or `1.e3` were written without quotes and read back
+  as numbers. They are now quoted, in front matter and in plain YAML.
+
+## [0.1.0] - 2026-11-26
+
+First tagged version.
+
+### Added
+
+- Schemas (`GitStore.Schema`): documents and collections stored as files in a
+  git repository, with Ecto's changesets. A collection may name its directory
+  (`:dir`), and `GitStore.Timestamp` gives keys made from the creation time.
+- Repositories (`GitStore.Schema.Repo`, `GitStore.Adapter`): several under one
+  root, each chosen by its prefix. Commits are signed with an `:author`.
+  Transactions may write to several repositories, committed in the order they
+  were first written to, not atomically. Linked worktrees work as any checkout.
+- Codecs: Markdown with a YAML front matter, the default, and plain YAML
+  (`GitStore.Codec.Yaml`).
+- References (`GitStore.Reference`): a field that points at another repository
+  by its address, checked out or not.
+- Sync (`GitStore.GitRepo`): checkout, push and pull over HTTPS, with
+  credentials and extra HTTP headers.
+- Medias (`GitStore.Media`, `GitStore.LFS`): files of a document or a
+  repository, the large ones as git LFS pointers with their content in a local
+  cache. The default transfer uses Req, which is optional.
+- Moves (`GitStore.move/4`): a document and its collections go to another
+  collection or repository.
+
+[Unreleased]: https://github.com/marmoos-project/ecto_git/compare/v0.1.4...master
+[0.1.4]: https://github.com/marmoos-project/ecto_git/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/marmoos-project/ecto_git/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/marmoos-project/ecto_git/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/marmoos-project/ecto_git/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/marmoos-project/ecto_git/releases/tag/v0.1.0

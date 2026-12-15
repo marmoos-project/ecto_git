@@ -2,9 +2,8 @@
 
 `GitStore.Codec.Markdown` (the default) stores a document as markdown with a
 YAML front matter. `GitStore.Codec.Yaml` stores it as a plain YAML file,
-for documents with no body and a deep structure, which read and diff better
-that way (Marmoos' checklist catalogs, in `checklist-<uuid>/catalogs/`). A
-schema selects it with `use GitStore.Schema, codec: GitStore.Codec.Yaml`.
+for documents with no body and a deep structure, such as a catalog or
+settings, which read and diff better that way. A schema selects it with `use GitStore.Schema, codec: GitStore.Codec.Yaml`.
 
 ## `GitStore.Codec.Yaml`
 
@@ -34,8 +33,7 @@ schema selects it with `use GitStore.Schema, codec: GitStore.Codec.Yaml`.
 - `Schema.to_document/1` gives the mapping `Schema.dump/1` writes, as
   `decode/1` reads it back (string keys, atoms and dates as strings, `nil`
   left out, no body), without writing and parsing YAML: for code that wants
-  a document's data as a plain map, such as marmoos_model's
-  `Checklist.Catalog.to_section/1`.
+  a document's data as a plain map.
 
 Nothing else depends on the codec: collections, references, transactions
 and moves go through `Schema.codec/1`, and `GitStore.load/4` lists a
