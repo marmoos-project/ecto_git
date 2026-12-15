@@ -54,6 +54,11 @@ defmodule GitStore do
   Reads the document at `path`, relative to `repo`'s repository, as a
   `schema` struct, with `GitStore.Schema.load/2`.
 
+      {:ok, note} = GitStore.read(Repo, Note, "notes/tides.md")
+      {:error, :enoent} = GitStore.read(Repo, Note, "notes/none.md")
+
+  See [Getting started](getting-started.md).
+
   `repo` is the Repo module; its dynamic repo, if one is set, is the one read.
 
   The struct's prefix is the `:prefix` option, and its source the directory
@@ -90,6 +95,10 @@ defmodule GitStore do
   with `GitStore.Schema.Document.document/2` in its `repo/2` block, from the
   repository `:prefix` selects, with `read/4`.
 
+      {:ok, settings} = GitStore.get(Repo, Notebook, :settings)
+
+  See [Laying out a repository](repository-layout.md).
+
   Raises `ArgumentError` on an unknown document, or one whose schema is not
   a singleton.
   """
@@ -110,9 +119,14 @@ defmodule GitStore do
 
   @doc """
   Reads the collection `name` of `parent`, declared with
-  `GitStore.Schema.Collection.collection/3`, with `read/4`: the documents directly in
-  its directory (`GitStore.Schema.collection_dir/2`) with the codec's
-  extension, sorted by file name. Their source is that directory.
+  `GitStore.Schema.Collection.collection/3`, with `read/4`: the documents
+  directly in its directory (`GitStore.Schema.collection_dir/2`) with the
+  codec's extension, sorted by file name. Their source is that directory.
+
+      {:ok, notes} = GitStore.load(Repo, Notebook, :notes)
+      {:ok, [latest]} = GitStore.load(Repo, note, :comments, order: :desc, limit: 1)
+
+  See [Laying out a repository](repository-layout.md).
 
   `parent` is a document struct, in its repository, or a repo (see
   `GitStore.Schema.Repo.repo/2`), in the repository `:prefix` selects. A missing
@@ -150,6 +164,10 @@ defmodule GitStore do
   @doc """
   Loads the collections `preloads` of `structs` with `load/4`, and puts
   them in their virtual fields, as `Repo.preload/3` does Ecto associations.
+
+      {:ok, notes} = GitStore.preload(Repo, notes, :comments)
+
+  See [Laying out a repository](repository-layout.md).
 
   `structs` is a struct, a list of structs, or `nil`. `preloads` is a
   collection name, or a list of them, each possibly with the collections to

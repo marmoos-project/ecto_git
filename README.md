@@ -47,9 +47,10 @@ note = %Note{slug: "tides", title: "Tides", tags: ["sea"], text: "High water at 
 {:ok, %Note{title: "Tides"}} = GitStore.read(Repo, Note, "notes/tides.md")
 ```
 
-`data/` is now a git repository, with the note in `data/notes/tides.md`:
+`data/` is now a git repository, with the note in a file:
 
-```markdown
+```console
+$ cat data/notes/tides.md
 ---
 api_version: 1
 slug: tides
@@ -58,9 +59,6 @@ tags:
 title: Tides
 ---
 High water at one.
-```
-
-```console
 $ git -C data log --format='%an: %s'
 Ada: Correct the time
 Ada: Add a note on tides
@@ -68,6 +66,14 @@ Ada: Add a note on tides
 
 In an application, put `:path` (always absolute) and `:author` in the repo's
 config, and the repo in your supervision tree, as any Ecto repo.
+
+The guides take it from there:
+
+- [Getting started](guides/getting-started.md): from `mix new` to the history of
+  your first note.
+- [Laying out a repository](guides/repository-layout.md): singletons,
+  collections, and documents that have their own.
+- [Formats](guides/formats.md): Markdown, YAML, and files edited by hand.
 
 ## What it does
 
@@ -106,6 +112,7 @@ It doesn't replace a database:
 
 It isn't on Hex yet. Depend on a tag:
 
+<!-- not run -->
 ```elixir
 def deps do
   [
@@ -127,10 +134,10 @@ the libgit2 of your system:
 **The version of egit used here builds that library only for `MIX_ENV=test`.**
 Set `EGIT_HOST_NIF=1` whenever you compile in another environment:
 
-```console
-$ export EGIT_HOST_NIF=1
-$ mix deps.get
-$ mix deps.compile egit --force
+```sh
+export EGIT_HOST_NIF=1
+mix deps.get
+mix deps.compile egit --force
 ```
 
 Without it everything compiles, but the repo doesn't start: it stops with

@@ -62,7 +62,7 @@ defmodule GitStore.MixProject do
         "GitHub" => @source_url,
         "Changelog" => @source_url <> "/blob/master/CHANGELOG.md"
       },
-      files: ~w(lib .formatter.exs mix.exs README.md CHANGELOG.md LICENSE)
+      files: ~w(lib guides .formatter.exs mix.exs README.md CHANGELOG.md LICENSE)
     ]
   end
 
@@ -70,7 +70,15 @@ defmodule GitStore.MixProject do
     [
       main: "readme",
       source_ref: "v#{@version}",
-      extras: ["README.md", "CHANGELOG.md", "LICENSE"],
+      extras: [
+        "README.md",
+        "guides/getting-started.md",
+        "guides/repository-layout.md",
+        "guides/formats.md",
+        "CHANGELOG.md",
+        "LICENSE"
+      ],
+      groups_for_extras: [Guides: ~r"^guides/"],
       groups_for_modules: [
         Schemas: [
           GitStore.Schema,

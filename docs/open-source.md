@@ -87,7 +87,7 @@ library clear.
 Tried on 0.1.4, in scratch scripts, and working as the table says: the first
 guide, the second, the prefixes, the rollback, a move to another repository, a
 photo stored as a pointer, and the two-device sync. Not tried that way: the
-hand edit, `Reference`, a move to another collection, `fetch`. Two things that
+`Reference`, a move to another collection, `fetch`. Two things that
 the guides must say, as they surprise:
 
 - a relative `:path` raises: the guides use `Path.expand/1`;
@@ -97,8 +97,10 @@ the guides must say, as they surprise:
 **The guides are the tests.** `test/guides_test.exs` runs the `elixir` blocks
 of each guide in order, in a temporary directory, keeping variables and
 aliases from one block to the next (`Code.eval_quoted_with_env/3`; tried, it
-works). A guide checks itself with matches: `{:ok, note} = …`. A block not to
-be run, such as configuration, is marked `elixir-config`.
+works). A guide checks itself with matches: `{:ok, note} = …`. The commands of
+`console` blocks run too, and print what the guide shows, so that no file or
+log goes stale. A block not to be run, such as configuration, follows a
+`<!-- not run -->` line. The README is run the same way.
 
 Docs of the main functions (`GitStore.read/4`, `load/4`, `move/4`,
 `Media.put/6`, `GitRepo.checkout/4`) each get a short example from the same

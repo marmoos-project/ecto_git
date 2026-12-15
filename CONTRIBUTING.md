@@ -45,6 +45,9 @@ $ MIX_ENV=dev mix docs --warnings-as-errors
 - One subject per pull request, with its tests, on a branch from `master`.
 - Documentation is part of the change: the `@doc` or `@moduledoc`, and a line
   under `Unreleased` in `CHANGELOG.md` when users can see the difference.
+- The guides and the README are run by `test/guides_test.exs`: their `elixir`
+  blocks in order, then the commands of their `console` blocks, whose output
+  has to be the one shown. A block after a `<!-- not run -->` line is skipped.
 - The format of the files is a promise: people have repositories written by older
   versions. A change that writes files differently has to keep reading the old
   ones, and says so.

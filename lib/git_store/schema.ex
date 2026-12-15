@@ -39,6 +39,10 @@ defmodule GitStore.Schema do
       |> GitStore.Schema.cast_parent(:comments, note)
       |> Repo.insert()
 
+  [Laying out a repository](repository-layout.md) builds this notebook step by
+  step. With `import_deps: [:ecto, :git_store]` in your `.formatter.exs`,
+  `mix format` adds no parentheses to these declarations.
+
   ## Options
 
   Options of `use GitStore.Schema`:

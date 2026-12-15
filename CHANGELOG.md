@@ -14,6 +14,7 @@ for additions and fixes. See
 
 - Elixir 1.19 is supported.
 - HexDocs, with an example at the top of the main modules.
+- Guides: Getting started, Laying out a repository, and Formats.
 - `mix format` keeps `document`, `repo`, `collection` and `body` without
   parentheses in a project that has `import_deps: [:git_store]` in its
   `.formatter.exs`.

@@ -20,7 +20,8 @@ For maintainers.
 ## Steps
 
 1. If egit moved: its `ref:` in `mix.exs`, `mix deps.update egit`, the suite.
-2. Set `@version` in `mix.exs`, and the tag in the README's installation.
+2. Set `@version` in `mix.exs`, and the tag in the README and in
+   `guides/getting-started.md`.
 3. In `CHANGELOG.md`, rename `Unreleased` to the version and its date, open a new
    `Unreleased`, and update the links at the end.
 4. Commit, push to `master`, and wait for CI.
