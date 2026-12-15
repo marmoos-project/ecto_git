@@ -6,10 +6,12 @@ guides and `RELEASING.md`, and this file is removed.
 
 ## 1. What is published
 
-- **The Hex name.** `git_store` belongs to another package, whose OTP
-  application has the same name. Package and application are `ecto_git`;
-  modules stay `GitStore.*`. The README says so early: one installs
-  `:ecto_git` and uses `GitStore`.
+- **The name.** On Hex, `git_store` belongs to another package, whose OTP
+  application has the same name. This one is `ecto_git`: the repository, the
+  package and the application. Modules stay `GitStore.*`. The README says so
+  early: one installs `:ecto_git` and uses `GitStore`. The repository was
+  called `git_store` until 2026-12-15, and GitHub redirects its old address.
+  The application is `:git_store` up to 0.1.4.
 - **egit from Hex.** Hex refuses git dependencies, so the first publication
   waits for an [egit](https://github.com/saleyn/egit) release with the
   process layer (`git_repo`, saleyn/egit#21) and refused pushes
