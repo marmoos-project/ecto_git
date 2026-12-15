@@ -4,7 +4,7 @@ defmodule GitStore.MixProject do
   def project do
     [
       app: :git_store,
-      version: "0.1.4",
+      version: "0.1.5",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),

@@ -7,7 +7,7 @@ You keep schemas, changesets, `Repo.insert/2` and `Repo.transaction/2`. Your
 data is files that people can read, edit and diff, with their history.
 
 The repository is `ecto_git` and the modules are `GitStore.*`: the project was
-called `git_store` at first, and its OTP application still is, up to 0.1.4.
+called `git_store` at first, and its OTP application still is.
 
 ## Example
 
@@ -109,7 +109,7 @@ It isn't on Hex yet. Depend on a tag:
 ```elixir
 def deps do
   [
-    {:git_store, github: "marmoos-project/ecto_git", tag: "v0.1.4"}
+    {:git_store, github: "marmoos-project/ecto_git", tag: "v0.1.5"}
   ]
 end
 ```

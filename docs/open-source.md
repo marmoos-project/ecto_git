@@ -11,7 +11,7 @@ guides and `RELEASING.md`, and this file is removed.
   package and the application. Modules stay `GitStore.*`. The README says so
   early: one installs `:ecto_git` and uses `GitStore`. The repository was
   called `git_store` until 2026-12-15, and GitHub redirects its old address.
-  The application is `:git_store` up to 0.1.4.
+  The application is `:git_store` until 0.3.0.
 - **egit from Hex.** Hex refuses git dependencies, so the first publication
   waits for an [egit](https://github.com/saleyn/egit) release with the
   process layer (`git_repo`, saleyn/egit#21) and refused pushes
@@ -22,7 +22,7 @@ guides and `RELEASING.md`, and this file is removed.
   (below). `v0.2.0` to `v0.2.2` are tags of an abandoned
   experiment, not on `master`.
 - **A new repository starts on `master`**, or on the branch named by the repo
-  option `:initial_branch`. Until 0.1.4 it starts on git's
+  option `:initial_branch`. Before 0.3.0 it starts on git's
   `init.defaultBranch`, so on a branch that depends on the machine. The
   option applies to every repository the Ecto repo creates (the root, or
   each prefix), and not to existing ones or to checkouts, which follow the
