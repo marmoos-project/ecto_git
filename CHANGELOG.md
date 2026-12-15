@@ -10,8 +10,19 @@ for additions and fixes. See
 
 ## [Unreleased]
 
+### Changed
+
+- **A new repository starts on `master`, whatever git's `init.defaultBranch`
+  says.** Name another branch with the new repo option `:initial_branch`. This
+  changes something for you if `init.defaultBranch` is set on your machines:
+  set `:initial_branch` to the same name to keep it. Existing repositories keep
+  their branch.
+
 ### Added
 
+- `:initial_branch`, an option of the repo config: the branch that a repository
+  starts on. Name the one your server has, often `main`: a repository pushed on
+  another branch is checked out empty by the next device.
 - Elixir 1.19 is supported.
 - HexDocs, with an example at the top of the main modules.
 - Guides: Getting started, Laying out a repository, and Formats.

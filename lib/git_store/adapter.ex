@@ -20,6 +20,8 @@ defmodule GitStore.Adapter do
     * `:flat` - when `true`, `:path` holds several repositories instead of
       being one (see [Repositories](#module-repositories)). Defaults to
       `false`
+    * `:initial_branch` - the branch that a repository created here starts on
+      (see [First branch](#module-first-branch)). Defaults to `"master"`
 
   The repo has Ecto's writes and transactions, and no queries: documents are
   read with `GitStore`.
@@ -69,6 +71,19 @@ defmodule GitStore.Adapter do
   is a file naming its git directory: it is read and written like any
   checkout, its commits going to the branch it has checked out.
 
+  ## First branch
+
+  A repository that the adapter creates starts on `:initial_branch`,
+  `"master"` by default. git's `init.defaultBranch` doesn't count: the branch
+  is the same on every machine. One that exists keeps the branch it is on, and
+  one that `GitStore.GitRepo.checkout/4` clones is on the server's.
+
+  **If you push to a server, name the branch of its `HEAD`**, `"main"` on
+  most. Pushed on another branch, the repository is on the server, but the
+  next one to check it out gets no document, and no error.
+
+  ## Transactions
+
   A transaction holds the root's lock, whatever repositories it writes to, and
   commits each of them at its end, **in the order it first wrote to each**
   (a nested transaction's writes count in the outer one's order). Those
@@ -82,6 +97,7 @@ defmodule GitStore.Adapter do
   @behaviour Ecto.Adapter.Storage
   @behaviour Ecto.Adapter.Transaction
 
+  alias GitStore.Adapter.GitDir
   alias GitStore.LFS
   alias GitStore.Schema
   alias GitStore.Schema.Document
@@ -93,9 +109,13 @@ defmodule GitStore.Adapter do
           path: Path.t(),
           root: Path.t(),
           flat: boolean(),
-          author: author() | nil
+          author: author() | nil,
+          initial_branch: String.t()
         }
-  @type storage_opt :: {:path, Path.t()} | {:flat, boolean()}
+  @type storage_opt ::
+          {:path, Path.t()} | {:flat, boolean()} | {:initial_branch, String.t()}
+
+  @initial_branch "master"
 
   # Ecto.Repo calls prepare_transaction/2 from its transaction functions but
   # only defines it for Ecto.Adapter.Queryable adapters.
@@ -166,13 +186,22 @@ defmodule GitStore.Adapter do
   def init(config) do
     path = path!(config)
     flat = flat!(config)
+    initial_branch = initial_branch!(config)
 
     spec = %{
       id: {__MODULE__, path},
-      start: {GitStore.Adapter.Keeper, :start_link, [path, flat]}
+      start: {GitStore.Adapter.Keeper, :start_link, [path, flat, initial_branch]}
     }
 
-    {:ok, spec, %{path: path, root: path, flat: flat, author: author!(config)}}
+    meta = %{
+      path: path,
+      root: path,
+      flat: flat,
+      author: author!(config),
+      initial_branch: initial_branch
+    }
+
+    {:ok, spec, meta}
   end
 
   @doc """
@@ -210,11 +239,12 @@ defmodule GitStore.Adapter do
   @impl Ecto.Adapter.Storage
   def storage_up(opts) do
     path = path!(opts)
+    initial_branch = initial_branch!(opts)
 
     cond do
       flat!(opts) -> if File.dir?(path), do: {:error, :already_up}, else: File.mkdir_p(path)
       git_dir?(path) -> {:error, :already_up}
-      true -> with {:ok, _pid} <- Egit.init(path), do: :ok
+      true -> with {:ok, _repo} <- GitDir.open(path, initial_branch), do: :ok
     end
   end
 
@@ -825,7 +855,9 @@ defmodule GitStore.Adapter do
 
   defp place!(meta, rel, fill) do
     path = absolute(meta, rel)
-    temporary = Path.join(git_dir(meta.path), "git_store-#{System.unique_integer([:positive])}")
+
+    temporary =
+      Path.join(GitDir.path(meta.path), "git_store-#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(Path.dirname(path))
     fill.(temporary)
@@ -903,32 +935,20 @@ defmodule GitStore.Adapter do
     end
   end
 
-  defp git_dir?(path), do: git_dir(path) != nil
+  defp initial_branch!(opts) do
+    branch = Keyword.get(opts, :initial_branch, @initial_branch)
 
-  # The git directory of the checkout at `path`: its `.git`, or, for a
-  # linked worktree (`git worktree add`), the directory its `.git` file
-  # names (`gitdir: <path>`). `nil` when `path` is not a checkout.
-  defp git_dir(path) do
-    dot_git = Path.join(path, ".git")
-
-    cond do
-      File.dir?(dot_git) -> dot_git
-      File.regular?(dot_git) -> linked_git_dir(dot_git, path)
-      true -> nil
-    end
+    if GitDir.branch?(branch),
+      do: branch,
+      else: raise(ArgumentError, ":initial_branch must name a branch, got: #{inspect(branch)}")
   end
 
-  defp linked_git_dir(dot_git, path) do
-    case File.read(dot_git) do
-      {:ok, "gitdir: " <> dir} -> Path.expand(String.trim(dir), path)
-      _other -> nil
-    end
-  end
+  defp git_dir?(path), do: GitDir.path(path) != nil
 
   # A repository selected by a prefix is created by its first insert.
-  defp ensure_repository!(%{path: path}) do
+  defp ensure_repository!(%{path: path, initial_branch: initial_branch}) do
     unless git_dir?(path) do
-      case Egit.init(path) do
+      case GitDir.open(path, initial_branch) do
         {:ok, _repo} -> :ok
         {:error, reason} -> raise "cannot create git repository #{path}: #{inspect(reason)}"
       end

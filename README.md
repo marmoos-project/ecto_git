@@ -105,7 +105,7 @@ It doesn't replace a database:
   transaction is a commit.
 - **No merge commits.** A pull only fast-forwards. When both sides have new
   commits it answers `{:error, :diverged}`, and your application decides.
-- A transaction over several repositories isn't atomic: see "Repositories" in
+- A transaction over several repositories isn't atomic: see "Transactions" in
   `GitStore.Adapter`.
 
 ## Installation

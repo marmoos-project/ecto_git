@@ -7,28 +7,35 @@ defmodule GitStore.Adapter.Keeper do
   #
   # With `flat: true`, the root is a plain directory holding the repositories:
   # this process only creates it. They are opened when written to.
+  #
+  # `initial_branch` is for a repository that is not there yet.
   use GenServer
+
+  alias GitStore.Adapter.GitDir
 
   require Logger
 
   @retry 1_000
 
-  def start_link(path, flat \\ false) do
-    GenServer.start_link(__MODULE__, {path, flat})
+  def start_link(path, flat, initial_branch) do
+    GenServer.start_link(__MODULE__, {path, flat, initial_branch})
   end
 
   @impl GenServer
-  def init({path, true}) do
+  def init({path, true, initial_branch}) do
     case File.mkdir_p(path) do
-      :ok -> {:ok, %{path: path, ref: nil}}
+      :ok -> {:ok, %{path: path, initial_branch: initial_branch, ref: nil}}
       {:error, reason} -> {:stop, reason}
     end
   end
 
-  def init({path, false}) do
-    case Egit.init(path) do
-      {:ok, repo} -> {:ok, %{path: path, ref: Process.monitor(repo)}}
-      {:error, reason} -> {:stop, reason}
+  def init({path, false, initial_branch}) do
+    case GitDir.open(path, initial_branch) do
+      {:ok, repo} ->
+        {:ok, %{path: path, initial_branch: initial_branch, ref: Process.monitor(repo)}}
+
+      {:error, reason} ->
+        {:stop, reason}
     end
   end
 
@@ -37,8 +44,8 @@ defmodule GitStore.Adapter.Keeper do
     handle_info(:open, %{state | ref: nil})
   end
 
-  def handle_info(:open, %{path: path} = state) do
-    case Egit.init(path) do
+  def handle_info(:open, %{path: path, initial_branch: initial_branch} = state) do
+    case GitDir.open(path, initial_branch) do
       {:ok, repo} ->
         {:noreply, %{state | ref: Process.monitor(repo)}}
 

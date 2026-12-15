@@ -246,7 +246,7 @@ defmodule GitStore do
   object already copied stays in the target's cache.
 
   The target is written first, even when `replace: true` clears it, so it
-  is committed first (`GitStore.Adapter`, "Repositories"): if the source's
+  is committed first (`GitStore.Adapter`, "Transactions"): if the source's
   commit then fails, the document is in both, the source restored to its
   `HEAD`; never in neither.
 
