@@ -233,6 +233,15 @@ defmodule GitStore do
   change. Returns the document read at its new place, with its new source
   and prefix.
 
+      # In the same repository, to the collection `:archive` of its layout
+      {:ok, note} = GitStore.move(Repo, note, {:collection, Notebook, :archive})
+
+      # To the same path in another repository
+      {:ok, note} = GitStore.move(Repo, note, {:prefix, "notebook-bob"})
+
+  The guide [Transactions and moves](transactions-and-moves.md) runs both, and
+  shows what a failure between two repositories leaves.
+
   Within a repository, each file is renamed: git shows a rename, which
   `git log --follow` follows. LFS pointers move as they are.
 

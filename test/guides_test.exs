@@ -14,9 +14,10 @@ defmodule GitStore.GuidesTest do
 
     on_exit(fn ->
       File.cd!(root)
-      stop(Notebook.Repo)
+      modules = loaded() -- modules
+      Enum.each(modules, &stop/1)
 
-      for module <- loaded() -- modules do
+      for module <- modules do
         :code.purge(module)
         :code.delete(module)
       end

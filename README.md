@@ -74,6 +74,14 @@ The guides take it from there:
 - [Laying out a repository](guides/repository-layout.md): singletons,
   collections, and documents that have their own.
 - [Formats](guides/formats.md): Markdown, YAML, and files edited by hand.
+- [Several repositories](guides/several-repositories.md): a notebook per person,
+  and references between them.
+- [Transactions and moves](guides/transactions-and-moves.md): several writes in
+  one commit, an archive, and what a failure leaves.
+- [Photos and large files](guides/photos-and-large-files.md): files beside a
+  document, the large ones out of git.
+- [Syncing two devices](guides/syncing-two-devices.md): push, checkout, pull, and
+  what to do when both have written.
 
 ## What it does
 

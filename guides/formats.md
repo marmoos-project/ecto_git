@@ -178,4 +178,5 @@ File.write!(path, "---\ntitle: [Tides\n---\n")
 In a collection, `GitStore.load/4` stops at such a file, or skips it with
 `ignore_errors: true`.
 
-`GitStore.Codec` is the behaviour to implement for another format.
+`GitStore.Codec` is the behaviour to implement for another format. Next:
+[Several repositories](several-repositories.md).

@@ -215,6 +215,15 @@ defmodule GitStore.GitRepo do
   naming it (see [Working tree](#module-working-tree)), then writes its other
   remotes and branches there. Returns it, read back, with its path.
 
+      {:ok, git_repo} =
+        URI.new!("https://example.com/ada.git")
+        |> GitStore.GitRepo.init()
+        |> GitStore.GitRepo.checkout(Repo, Notebook)
+
+      {:ok, notes} = GitStore.load(Repo, Notebook, :notes, prefix: "notebook-ada")
+
+  See the guide [Syncing two devices](syncing-two-devices.md).
+
   A repository already there is not cloned again: `git_repo` is written to
   it. Raises `ArgumentError` without an `"origin"` remote, or when
   `repo_layout` is not a repo.

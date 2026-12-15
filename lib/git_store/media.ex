@@ -168,6 +168,11 @@ defmodule GitStore.Media do
   goes to the repository's LFS cache (see
   [Large medias](#module-large-medias-lfs-pointers)).
 
+      {:ok, photo} = GitStore.Media.put(Repo, note, :photos, "harbour.jpg", "/tmp/upload-42")
+      "image/jpeg" = photo.content_type
+
+  See the guide [Photos and large files](photos-and-large-files.md).
+
   Options:
 
     * `:prefix` - the repository, defaults to a struct parent's prefix

@@ -75,6 +75,10 @@ defmodule GitStore.MixProject do
         "guides/getting-started.md",
         "guides/repository-layout.md",
         "guides/formats.md",
+        "guides/several-repositories.md",
+        "guides/transactions-and-moves.md",
+        "guides/photos-and-large-files.md",
+        "guides/syncing-two-devices.md",
         "CHANGELOG.md",
         "LICENSE"
       ],
