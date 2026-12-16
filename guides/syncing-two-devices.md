@@ -136,10 +136,10 @@ Each side has a commit that the other lacks. The library doesn't write merge
 commits, so it stops there. The phone's notes are as they were, and what the
 server has is fetched, as `origin/main`.
 
-## What to do then
+## With a `git` command
 
-**Where there is a `git` command**, replay the phone's commits after the
-server's. The two devices wrote different files, so git needs no help:
+Replay the phone's commits after the server's. The two devices wrote different
+files, so git needs no help:
 
 ```console
 $ git -C phone/notebook-ada rebase --quiet origin/main
@@ -161,8 +161,68 @@ insert notes/tides.md
 If both had changed the same lines of a note, the rebase would stop on a
 conflict, and someone would have to choose.
 
-**Where there is none**, as on a phone, the library has no function to get out
-of it. Make it rare, or impossible:
+## Without one
+
+A phone has no `git` command. There, start again from the server's copy, and
+bring back what it doesn't have. Both write once more:
+
+```elixir
+Laptop.insert!(%Note{slug: "clouds", title: "Clouds"}, prefix: "notebook-ada")
+:ok = GitRepo.push(laptop)
+
+Phone.insert!(%Note{slug: "waves", title: "Waves"}, prefix: "notebook-ada")
+{:error, :diverged} = GitRepo.pull(phone)
+```
+
+Put the phone's notebook aside, and check it out again. With `flat: true`, the
+one that is aside is a repository like the others, under another prefix:
+
+```elixir
+File.rename!(phone.path, Path.expand("phone/unsent"))
+
+{:ok, phone} =
+  server
+  |> URI.new!()
+  |> GitRepo.init()
+  |> GitRepo.checkout(Phone, Notebook)
+```
+
+Then move the notes that the server never had, and push:
+
+```elixir
+{:ok, waves} = GitStore.read(Phone, Note, "notes/waves.md", prefix: "unsent")
+
+{:ok, _waves} =
+  GitStore.move(Phone, waves, {:prefix, "notebook-ada"}, message: "Add the note on waves")
+
+:ok = GitRepo.push(phone)
+File.rm_rf!("phone/unsent")
+```
+
+```console
+$ git -C phone/notebook-ada log -3 --format=%s
+Add the note on waves
+insert notes/clouds.md
+insert notes/shells.md
+```
+
+In an application:
+
+- **Nothing must write to the notebook** between the rename and the end of the
+  checkout.
+- If the checkout fails, rename the directory back. Nothing is lost, and you can
+  try again later.
+- **Keep a list of what you haven't pushed.** The two copies don't say who is
+  right: a note that only the phone has may be new, or deleted on the laptop.
+  A note changed on the phone is in both, so `move/4` answers
+  `{:error, :exists}`, and `replace: true` takes the phone's.
+
+This needs a version after v0.1.5. With that one, the checkout that follows the
+rename times out until the application restarts.
+
+## Keep it rare
+
+Both ways cost something. Better not to need them:
 
 - Pull when the application starts and before a series of writes, and push right
   after.
