@@ -1,12 +1,30 @@
 name: CI
 
+# Not on tags: release.yml calls this workflow for them.
 on:
   push:
+    branches: [master]
+  pull_request:
+  workflow_call:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    name: Elixir ${{ matrix.elixir }}, OTP ${{ matrix.otp }}
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - elixir: "1.19"
+            otp: "28"
+          # Formatting, Credo and the docs depend on the version: one is enough.
+          - elixir: "1.20"
+            otp: "29"
+            lint: true
     env:
       MIX_ENV: test
 
@@ -28,8 +46,8 @@ jobs:
 
       - uses: erlef/setup-beam@v1
         with:
-          otp-version: "29"
-          elixir-version: "1.20"
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
 
       - name: Cache deps and _build
         uses: actions/cache@v6
@@ -37,19 +55,21 @@ jobs:
           path: |
             deps
             _build
-          key: mix-${{ runner.os }}-${{ hashFiles('mix.lock') }}
-          restore-keys: mix-${{ runner.os }}-
+          key: mix-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+          restore-keys: mix-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-
 
       - name: Install dependencies
-        run: mix deps.get
+        run: mix deps.get --check-locked
 
       - name: Check formatting
+        if: matrix.lint
         run: mix format --check-formatted
 
       - name: Compile
         run: mix compile --warnings-as-errors
 
       - name: Credo
+        if: matrix.lint
         run: mix credo
 
       - name: Tests
@@ -57,6 +77,7 @@ jobs:
 
       # A reference to what isn't there, or is hidden, fails.
       - name: Docs
+        if: matrix.lint
         run: mix docs --warnings-as-errors
         env:
           MIX_ENV: dev

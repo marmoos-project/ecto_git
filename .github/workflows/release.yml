@@ -1,0 +1,100 @@
+name: Release
+
+# A tag publishes its version: see RELEASING.md.
+#
+# hex.pm trusts this file, by its name, in the environment `hex` of this
+# repository. So the actions are pinned by commit, each job has only the
+# permissions it needs, and what is published comes from no cache.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Tag and changelog
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: scripts/release.sh check "$GITHUB_REF_NAME"
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Hex
+    needs: ci
+    runs-on: ubuntu-26.04
+    environment: hex
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The first version is published by hand, before its tag is pushed.
+      - name: Is it on Hex already?
+        id: hex
+        run: |
+          url="https://hex.pm/api/packages/ecto_git/releases/${GITHUB_REF_NAME#v}"
+          status=$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "$url")
+
+          case $status in
+            200) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "hex.pm answered $status" >&2; exit 1 ;;
+          esac
+
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        if: steps.hex.outputs.published == 'false'
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
+
+      # egit compiles against it.
+      - name: Install libgit2
+        if: steps.hex.outputs.published == 'false'
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libgit2-dev pkg-config
+
+      # With no Hex key here, the client exchanges GitHub's OIDC token for one
+      # that lasts 15 minutes. The version then waits for approval on hex.pm.
+      - name: Publish
+        if: steps.hex.outputs.published == 'false'
+        run: |
+          mix deps.get --check-locked
+          mix hex.publish --yes
+
+  release:
+    name: GitHub release
+    needs: publish
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # It is there already when the workflow runs again for the same tag.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            scripts/release.sh notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+            gh release create "$GITHUB_REF_NAME" --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

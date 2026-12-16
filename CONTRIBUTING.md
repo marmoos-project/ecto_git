@@ -28,7 +28,8 @@ $ git config --global user.name "Your Name"
 $ git config --global user.email "you@example.com"
 ```
 
-CI runs these, and they all have to pass:
+CI runs these on every pull request, and they all have to pass. It compiles and
+runs the tests on Elixir 1.19 and 1.20, the rest on 1.20 only:
 
 ```console
 $ mix format --check-formatted
